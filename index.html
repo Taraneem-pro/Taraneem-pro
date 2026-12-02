@@ -21,11 +21,12 @@
     <!-- Google Fonts: Cairo for Arabic and English (unified look) -->
     <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
     <!-- Lucide Icons & Export Tools -->
-    <script src="https://unpkg.com/lucide@latest"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.0/Sortable.min.js"></script>
+    <script src="https://unpkg.com/lucide@1.85.0/dist/umd/lucide.min.js" crossorigin="anonymous"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js" crossorigin="anonymous"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" crossorigin="anonymous"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.0/Sortable.min.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js" crossorigin="anonymous"></script>
     <style>
         :root {
             /* Light Theme (Default) - matches index.html */
@@ -1716,6 +1717,180 @@
         window.appId = 'default-app-id';
         window.activeAccount = null;
 
+        // ================= أدوات مساعدة (Helpers) =================
+        // تهريب النصوص قبل وضعها داخل innerHTML (حماية من XSS)
+        window.escapeHtml = function (v) {
+            return String(v == null ? '' : v)
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        };
+        // تمرير قيمة نصية بأمان داخل onclick="fn(...)"
+        window.jsArg = function (v) { return window.escapeHtml(JSON.stringify(String(v == null ? '' : v))); };
+        // قبول صورة الشعار فقط لو data:image سليمة
+        window.safeImgSrc = function (v) {
+            return (typeof v === 'string' && /^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+\/=]+$/i.test(v)) ? v : '';
+        };
+
+        // رسالة الحالة (كانت مستخدمة في كل التطبيق لكن غير معرّفة)
+        window.showSaveStatus = function (msg) {
+            const el = document.getElementById('saveStatus');
+            if (!el) return;
+            clearTimeout(window._saveStatusTimer);
+            if (!msg) { el.classList.remove('show'); return; }
+            el.innerHTML = '';
+            const ic = document.createElement('i');
+            ic.setAttribute('data-lucide', 'check-circle');
+            el.appendChild(ic);
+            el.appendChild(document.createTextNode(' ' + msg));
+            if (window.lucide) { try { window.lucide.createIcons(); } catch (e) { } }
+            el.classList.add('show');
+            window._saveStatusTimer = setTimeout(() => el.classList.remove('show'), 3200);
+        };
+
+        // مهلة للوعود (Promise) — لو انتهت المهلة ترجع قيمة بديلة بدل ما تعلّق
+        window.withTimeout = function (promise, ms, fallback) {
+            return new Promise((resolve) => {
+                const t = setTimeout(() => resolve(fallback), ms);
+                Promise.resolve(promise).then(v => { clearTimeout(t); resolve(v); }, e => { clearTimeout(t); resolve(fallback); });
+            });
+        };
+        window.payloadBytes = function (str) { try { return new Blob([str]).size; } catch (e) { return String(str).length * 2; } };
+
+        // تصغير صور الشعار (data URL) لتقليل حجم المستند في Firestore
+        window.shrinkImageDataUrl = function (dataUrl, maxDim) {
+            return new Promise((resolve) => {
+                try {
+                    if (!dataUrl || typeof dataUrl !== 'string') return resolve(dataUrl);
+                    const img = new Image();
+                    img.onload = () => {
+                        try {
+                            const w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+                            if (!w || !h) return resolve(dataUrl);
+                            const scale = Math.min(1, maxDim / Math.max(w, h));
+                            const cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
+                            const c = document.createElement('canvas');
+                            c.width = cw; c.height = ch;
+                            c.getContext('2d').drawImage(img, 0, 0, cw, ch);
+                            let out = c.toDataURL('image/png');
+                            if (out.length > 150000) {
+                                const c2 = document.createElement('canvas');
+                                c2.width = cw; c2.height = ch;
+                                const x2 = c2.getContext('2d');
+                                x2.fillStyle = '#ffffff'; x2.fillRect(0, 0, cw, ch);
+                                x2.drawImage(img, 0, 0, cw, ch);
+                                out = c2.toDataURL('image/jpeg', 0.85);
+                            }
+                            resolve(out.length < dataUrl.length ? out : dataUrl);
+                        } catch (e) { resolve(dataUrl); }
+                    };
+                    img.onerror = () => resolve(dataUrl);
+                    img.src = dataUrl;
+                } catch (e) { resolve(dataUrl); }
+            });
+        };
+        window._compactTried = window._compactTried || new Set();
+        window.compactLogos = async function (list) {
+            let changed = false;
+            for (const song of (list || [])) {
+                if (song && typeof song.logo === 'string' && song.logo.length > 100000) {
+                    const key = (song.id || '') + ':' + song.logo.length;
+                    if (window._compactTried.has(key)) continue; // جرّبنا قبل كده ومفيش فايدة
+                    window._compactTried.add(key);
+                    const smaller = await window.shrinkImageDataUrl(song.logo, 400);
+                    if (smaller && smaller.length < song.logo.length) { song.logo = smaller; changed = true; }
+                }
+            }
+            return changed;
+        };
+
+        // أرقام أسطر ثابتة للترانيم القديمة اللي مفيهاش lineIds محفوظة (عشان الملحوظات ماتفقدش مكانها)
+        window.defaultLineIds = function (songId, n) {
+            const out = [];
+            for (let i = 0; i < n; i++) {
+                let h = 5381; const str = String(songId) + '|' + i;
+                for (let k = 0; k < str.length; k++) h = ((h * 33) ^ str.charCodeAt(k)) | 0;
+                out.push('d' + i.toString(36) + (h >>> 0).toString(36));
+            }
+            return out;
+        };
+        // علامات الحذف (Tombstones): id → وقت الحذف. الترنيمة/القائمة اللي اتعدّلت أو اتسترجعت بعد وقت الحذف بتفضل موجودة.
+        window.pruneTombstones = function (t) {
+            const ks = Object.keys(t);
+            if (ks.length > 500) ks.sort((a, b) => t[a] - t[b]).slice(0, ks.length - 500).forEach(k => delete t[k]);
+            return t;
+        };
+        window.addTombstone = function (id) {
+            const st = window.state; if (!st || !id) return;
+            st.tombstones = st.tombstones || {};
+            st.tombstones[id] = Date.now();
+            window.pruneTombstones(st.tombstones);
+        };
+        window.mergeTombstones = function (a, b) {
+            const out = {};
+            [a || {}, b || {}].forEach(m => Object.keys(m).forEach(k => { out[k] = Math.max(out[k] || 0, +m[k] || 0); }));
+            return window.pruneTombstones(out);
+        };
+        // دمج نسخة السحابة مع النسخة المحلية (الأحدث يكسب، والمحذوف يفضل محذوف إلا لو اتعدّل بعد الحذف)
+        window.mergeCloudPayloads = function (local, remote) {
+            local = local || {}; remote = remote || {};
+            const tomb = window.mergeTombstones(local.tombstones, remote.tombstones);
+            const songDead = s => tomb[s.id] != null && (s.timestamp || 0) <= tomb[s.id];
+            const listDead = l => tomb[l.id] != null && (l.updatedAt || 0) <= tomb[l.id];
+            const out = { library: [], setlists: [], tombstones: tomb, notes: {} };
+            // الملحوظات الشخصية: لكل ترنيمة آخر تعديل يكسب (بدون ما نمسح حاجة بالغلط)
+            const monthAgo = Date.now() - 30 * 86400000;
+            [local.notes, remote.notes].forEach(m => Object.keys(m || {}).forEach(k => {
+                const e = m[k];
+                if (!e || !Array.isArray(e.list)) return;
+                if (!out.notes[k] || (e.ts || 0) > (out.notes[k].ts || 0)) out.notes[k] = e;
+            }));
+            Object.keys(out.notes).forEach(k => { if (!out.notes[k].list.length && (out.notes[k].ts || 0) < monthAgo) delete out.notes[k]; });
+            const remoteLib = new Map();
+            (remote.library || []).forEach(s => { if (s && s.id && !songDead(s)) remoteLib.set(s.id, s); });
+            const seen = new Set();
+            (local.library || []).forEach(s => {
+                if (!s || !s.id || songDead(s) || seen.has(s.id)) return;
+                const r = remoteLib.get(s.id);
+                out.library.push(r && (r.timestamp || 0) > (s.timestamp || 0) ? r : s);
+                seen.add(s.id);
+            });
+            remoteLib.forEach((s, id) => { if (!seen.has(id)) out.library.push(s); });
+            const seenL = new Set();
+            (local.setlists || []).forEach(l => {
+                if (!l || !l.id || listDead(l) || seenL.has(l.id)) return;
+                out.setlists.push(l); seenL.add(l.id);
+            });
+            (remote.setlists || []).forEach(l => {
+                if (!l || !l.id || listDead(l) || seenL.has(l.id)) return;
+                out.setlists.push(l); seenL.add(l.id);
+            });
+            const alive = new Set(out.library.map(x => x.id));
+            out.setlists.forEach(l => { l.songs = (l.songs || []).filter(id => alive.has(id) || tomb[id] == null); });
+            return out;
+        };
+
+        // حفظ مكتبة الضيف محلياً على الجهاز
+        window.GUEST_KEY = 'taraneem_guest_data';
+        window.saveGuestData = function () {
+            try {
+                const st = window.state;
+                localStorage.setItem(window.GUEST_KEY, JSON.stringify({ library: st.library, setlists: st.setlists, tombstones: st.tombstones || {}, notes: st.personalNotes || {} }));
+                return true;
+            } catch (e) { console.error('Guest save failed', e); return false; }
+        };
+        window.loadGuestData = function () {
+            try {
+                const raw = localStorage.getItem(window.GUEST_KEY);
+                if (!raw) return false;
+                const d = JSON.parse(raw);
+                window.state.library = Array.isArray(d.library) ? d.library : [];
+                window.state.setlists = Array.isArray(d.setlists) ? d.setlists : [];
+                window.state.tombstones = (d.tombstones && typeof d.tombstones === 'object') ? d.tombstones : {};
+                window.state.personalNotes = (d.notes && typeof d.notes === 'object') ? d.notes : {};
+                return true;
+            } catch (e) { return false; }
+        };
+
         // إعدادات الأدمن
         const ADMIN_USERNAME = 'karim';
         window.isAdmin = function () {
@@ -1791,11 +1966,16 @@
                 window.setCloudStatus('error');
                 const txt = document.getElementById('cloudText');
                 if (txt) txt.innerText = 'وضع الضيف (محلي)';
+                // استرجاع مكتبة الضيف المحفوظة على الجهاز
+                if (!window.activeAccount && window.state && window.loadGuestData()) {
+                    if (window.renderLibraryList) window.renderLibraryList();
+                    if (window.renderSetlists) window.renderSetlists();
+                }
                 window.updateAdminUI();
             });
         };
 
-        window.loginCustom = async function (username, password) {
+        window.loginCustom = async function (username, password, isAuto) {
             window.safeDOM(async () => {
                 const errEl = document.getElementById('loginErrorMsg');
                 const overlay = document.getElementById('loginModalOverlay');
@@ -1832,6 +2012,13 @@
                     }
                 } catch (e) {
                     console.error("Login Error Details:", e);
+                    // دخول تلقائي وفيه مشكلة اتصال: نكمل بالبيانات المحفوظة محلياً بدل ما نطلع المستخدم بره
+                    const offlineLike = navigator.onLine === false || ['unavailable', 'deadline-exceeded', 'failed-precondition'].includes(e && e.code) || /offline|network/i.test((e && e.message) || '');
+                    if (isAuto && offlineLike) {
+                        window.finishLoginSetup(username, password);
+                        window.showSaveStatus('تم الدخول بدون إنترنت 📴 — هتتزامن التعديلات لما النت يرجع');
+                        return;
+                    }
                     if (errEl) errEl.innerText = "حدث خطأ في الاتصال بالسحابة ⚠️ (" + (e.message || e.code || 'فشل غير معروف') + ")";
                     if (overlay) overlay.style.display = 'flex';
                     window.setCloudStatus('error');
@@ -1917,14 +2104,20 @@
                 // 1. مزامنة المكتبة الخاصة
                 if (window.unsubscribeSnapshot) window.unsubscribeSnapshot();
                 const docRef = window.firebaseDoc(window.db, 'artifacts', window.appId, 'public', 'data', 'taraneem_accounts', username);
-                window.unsubscribeSnapshot = window.firebaseOnSnapshot(docRef, (docSnap) => {
+                window.unsubscribeSnapshot = window.firebaseOnSnapshot(docRef, { includeMetadataChanges: false }, (docSnap) => {
                     if (docSnap.exists()) {
                         const payloadStr = docSnap.data().dataPayload;
                         if (payloadStr) {
                             try {
                                 const payload = JSON.parse(payloadStr);
-                                window.state.library = payload.library || [];
-                                window.state.setlists = payload.setlists || [];
+                                // نطبّق علامات الحذف المحلية على اللي جاي من السحابة (عشان المحذوف مايرجعش لحظياً)
+                                const snapMerged = window.mergeCloudPayloads({ tombstones: window.state.tombstones || {}, notes: window.state.personalNotes || {} }, payload);
+                                window.state.library = snapMerged.library;
+                                window.state.setlists = snapMerged.setlists;
+                                window.state.tombstones = snapMerged.tombstones;
+                                window.state.personalNotes = snapMerged.notes || {};
+                                // آخر نسخة مؤكدة من السيرفر (مش صدى كتابة محلية)
+                                if (!docSnap.metadata.hasPendingWrites) window._lastRemotePayload = payloadStr;
                                 if (window.renderLibraryList) window.renderLibraryList();
                                 if (window.renderSetlists) window.renderSetlists();
                             } catch (e) { }
@@ -1976,6 +2169,10 @@
                 window.state.setlists = [];
                 window.state.baseLibrary = [];
                 window.state.pendingRequests = [];
+                window.state.tombstones = {};
+                window.state.personalNotes = {};
+                window.state.publicNotes = [];
+                window._lastRemotePayload = null;
                 window.state.editingMode = 'private';
 
                 if (window.renderLibraryList) window.renderLibraryList();
@@ -2002,22 +2199,74 @@
             });
         };
 
-        window.syncCloudData = async function () {
-            if (!window.activeAccount || !window.db) {
-                console.error("لم يتم الحفظ: لا يوجد حساب نشط أو غير متصل.");
-                if (window.showSaveStatus) window.showSaveStatus("خطأ: لم يتم الحفظ لانقطاع الاتصال ☁️");
+        // المزامنة بتتنفذ بالدور (واحدة ورا التانية) عشان مايحصلش تداخل بين عمليات الحفظ
+        window._syncQueue = Promise.resolve(true);
+        window.syncCloudData = function () {
+            window._syncQueue = window._syncQueue.catch(() => { }).then(() => window._syncCloudDataNow());
+            return window._syncQueue;
+        };
+
+        window._syncCloudDataNow = async function () {
+            const st = window.state;
+            // وضع الضيف: حفظ محلي على الجهاز
+            if (!window.activeAccount) {
+                const okLocal = window.saveGuestData();
+                window.showSaveStatus(okLocal ? "تم الحفظ على هذا الجهاز (وضع الضيف) 💾" : "تعذّر الحفظ على الجهاز ⚠️");
+                return okLocal;
+            }
+            if (!window.db) {
+                console.error("لم يتم الحفظ: السحابة غير متاحة.");
+                window.showSaveStatus("خطأ: لم يتم الحفظ لانقطاع الاتصال ☁️");
                 return false;
             }
-            if (window.showSaveStatus) window.showSaveStatus("جاري الحفظ في السحابة... ☁️");
+            window.showSaveStatus("جاري الحفظ في السحابة... ☁️");
             const docRef = window.firebaseDoc(window.db, 'artifacts', window.appId, 'public', 'data', 'taraneem_accounts', window.activeAccount);
-            const payload = JSON.stringify({ library: window.state.library, setlists: window.state.setlists });
             try {
-                await window.firebaseSetDoc(docRef, { dataPayload: payload }, { merge: true });
-                if (window.showSaveStatus) window.showSaveStatus("تم الحفظ في مكتبتك بنجاح! ☁️");
+                // 1) لو في تعديلات اتعملت من جهاز تاني، ندمجها بدل ما نمسحها
+                if (navigator.onLine !== false && window.firebaseGetDocFromServer) {
+                    const rsnap = await window.withTimeout(window.firebaseGetDocFromServer(docRef), 6000, null);
+                    if (rsnap && rsnap.exists && rsnap.exists()) {
+                        const remoteStr = rsnap.data().dataPayload;
+                        if (remoteStr && remoteStr !== window._lastRemotePayload) {
+                            try {
+                                const remote = JSON.parse(remoteStr);
+                                const merged = window.mergeCloudPayloads(
+                                    { library: st.library, setlists: st.setlists, tombstones: st.tombstones || {}, notes: st.personalNotes || {} }, remote);
+                                st.library = merged.library; st.setlists = merged.setlists; st.tombstones = merged.tombstones; st.personalNotes = merged.notes || {};
+                                if (window.renderLibraryList) window.renderLibraryList();
+                                if (window.renderSetlists) window.renderSetlists();
+                            } catch (e) { console.warn('merge skipped', e); }
+                        }
+                    }
+                }
+
+                // 2) حماية من حد حجم المستند في Firestore (1MB)
+                await window.compactLogos(st.library); // أي لوجو كبير بيتصغّر تلقائياً مع كل حفظ
+                const payload = JSON.stringify({ library: st.library, setlists: st.setlists, tombstones: st.tombstones || {}, notes: st.personalNotes || {} });
+                if (window.payloadBytes(payload) > 1040000) {
+                    window.showSaveStatus("مكتبتك كبيرة جداً ومش هتتحفظ — احذف ترانيم أو شعارات كبيرة ⚠️");
+                    return false;
+                }
+
+                // 3) الكتابة (مع مراعاة الأوفلاين والاتصال البطيء)
+                const writePromise = window.firebaseSetDoc(docRef, { dataPayload: payload }, { merge: true });
+                if (navigator.onLine === false) {
+                    writePromise.catch(() => { });
+                    window.showSaveStatus("اتحفظت على الجهاز 📴 وهتتزامن لما النت يرجع");
+                    return true;
+                }
+                const res = await window.withTimeout(writePromise.then(() => 'ok'), 15000, 'timeout');
+                if (res === 'timeout') {
+                    writePromise.catch(() => { });
+                    window.showSaveStatus("الاتصال بطيء — الحفظ في الانتظار وهيكمل تلقائياً ⏳");
+                    return true;
+                }
+                window._lastRemotePayload = payload;
+                window.showSaveStatus("تم الحفظ في مكتبتك بنجاح! ☁️");
                 return true;
             } catch (e) {
                 console.error("Cloud Data Sync Error:", e);
-                if (window.showSaveStatus) window.showSaveStatus("خطأ في الاتصال بالسحابة: " + e.message);
+                window.showSaveStatus("خطأ في الاتصال بالسحابة: " + (e.message || e.code || 'فشل الحفظ'));
                 return false;
             }
         };
@@ -2034,23 +2283,34 @@
             }
             if (window.showSaveStatus) window.showSaveStatus("جاري تحديث المكتبة الأساسية... ☁️");
             const docRef = window.firebaseDoc(window.db, 'artifacts', window.appId, 'public', 'data', 'taraneem_global', 'base_library');
+            if (navigator.onLine === false) {
+                window.showSaveStatus("تحديث المكتبة الأساسية محتاج اتصال بالإنترنت 📴");
+                return false;
+            }
+            await window.compactLogos(window.state.baseLibrary);
             const payload = JSON.stringify(window.state.baseLibrary);
+            if (window.payloadBytes(payload) > 1040000) {
+                window.showSaveStatus("المكتبة الأساسية تعدّت حد حجم المستند (1MB) — لازم تقسيمها ⚠️");
+                return false;
+            }
             const localCount = window.state.baseLibrary.length;
             window._baseLibrarySaveInFlight = true;
             try {
-                await window.firebaseSetDoc(docRef, {
+                const writeRes = await window.withTimeout(window.firebaseSetDoc(docRef, {
                     dataPayload: payload,
                     updatedAt: Date.now(),
                     updatedBy: window.activeAccount
-                }, { merge: true });
+                }, { merge: true }).then(() => 'ok'), 20000, 'timeout');
+                if (writeRes === 'timeout') throw new Error('انتهت مهلة الاتصال بالسحابة، حاول مرة تانية');
 
                 if (window.firebaseWaitForPendingWrites) {
-                    await window.firebaseWaitForPendingWrites(window.db);
+                    await window.withTimeout(window.firebaseWaitForPendingWrites(window.db), 15000, null);
                 }
 
                 const verifySnap = window.firebaseGetDocFromServer
-                    ? await window.firebaseGetDocFromServer(docRef)
+                    ? await window.withTimeout(window.firebaseGetDocFromServer(docRef), 15000, null)
                     : await window.firebaseGetDoc(docRef);
+                if (!verifySnap) throw new Error('لم يُؤكَّد الحفظ على السحابة (انتهت المهلة)');
                 if (!verifySnap.exists()) {
                     throw new Error('لم يُؤكَّد الحفظ على السحابة');
                 }
@@ -2072,6 +2332,32 @@
             } finally {
                 window._baseLibrarySaveInFlight = false;
             }
+        };
+
+        // إضافة اقتراح من غير ما نمسح اقتراحات المستخدمين التانيين (قراءة ← إضافة ← كتابة)
+        window.appendPendingRequest = async function (proposal) {
+            if (!window.db) return 'error';
+            const docRef = window.firebaseDoc(window.db, 'artifacts', window.appId, 'public', 'data', 'taraneem_global', 'pending_requests');
+            try {
+                let list = [];
+                let readFailedDenied = false;
+                try {
+                    const snap = await window.withTimeout(window.firebaseGetDocFromServer(docRef), 8000, null);
+                    if (!snap) return 'error';
+                    if (snap.exists()) { try { list = JSON.parse(snap.data().dataPayload || '[]'); } catch (e) { list = []; } }
+                } catch (e) {
+                    if (e && e.code === 'permission-denied') { readFailedDenied = true; list = (window.state.pendingRequests || []).slice(); }
+                    else return 'error';
+                }
+                if (list.some(p => p.originalId === proposal.originalId && p.proposedBy === proposal.proposedBy)) return 'duplicate';
+                list.push(proposal);
+                const payload = JSON.stringify(list);
+                if (window.payloadBytes(payload) > 1000000) return 'toolarge';
+                const res = await window.withTimeout(window.firebaseSetDoc(docRef, { dataPayload: payload }, { merge: true }).then(() => 'ok'), 15000, 'timeout');
+                if (res !== 'ok') return 'error';
+                window.state.pendingRequests = list;
+                return 'ok';
+            } catch (e) { console.error('appendPendingRequest', e); return 'error'; }
         };
 
         window.syncPendingRequests = async function () {
@@ -2129,20 +2415,23 @@
         // --- وظائف المكتبة الأساسية وطلبات الإضافة ---
 
         window.proposeSong = async function (id) {
-            if (!window.activeAccount) return alert('يجب تسجيل الدخول أولاً');
+            if (!window.activeAccount) return window.uiAlert('يجب تسجيل الدخول أولاً');
             const song = window.state.library.find(s => s.id === id);
             if (!song) return;
-
-            const alreadyProposed = window.state.pendingRequests.find(p => p.originalId === id && p.proposedBy === window.activeAccount);
-            if (alreadyProposed) return window.showSaveStatus("لقد قمت باقتراح هذه الترنيمة مسبقاً ⏳");
 
             const proposal = JSON.parse(JSON.stringify(song));
             proposal.proposalId = window.generateId();
             proposal.originalId = song.id;
             proposal.proposedBy = window.activeAccount;
+            if (typeof proposal.logo === 'string' && proposal.logo.length > 60000) {
+                proposal.logo = await window.shrinkImageDataUrl(proposal.logo, 400);
+            }
 
-            window.state.pendingRequests.push(proposal);
-            await window.syncPendingRequests();
+            window.showSaveStatus("جاري إرسال الترنيمة للمراجعة... ⏳");
+            const result = await window.appendPendingRequest(proposal);
+            if (result === 'duplicate') return window.showSaveStatus("لقد قمت باقتراح هذه الترنيمة مسبقاً ⏳");
+            if (result === 'toolarge') return window.showSaveStatus("حجم الطلبات المعلقة كبير — كلّم الأدمن ⚠️");
+            if (result !== 'ok') return window.showSaveStatus("تعذّر إرسال الاقتراح، تأكد من الاتصال وحاول تاني ⚠️");
             window.showSaveStatus("تم إرسال الترنيمة للمراجعة من الإدارة بنجاح! 🌟");
         };
 
@@ -2186,6 +2475,7 @@
             }
 
             window.state.pendingRequests.splice(propIdx, 1);
+            try { window.recordProposalResult(proposedData.proposedBy, proposedData.title, existingInBase ? 'updated' : 'accepted'); } catch (e) { }
 
             await window.syncBaseLibrary();
             await window.syncPendingRequests();
@@ -2196,14 +2486,16 @@
 
         window.rejectProposal = async function (proposalId) {
             if (!window.isAdmin()) return;
+            const rejected = window.state.pendingRequests.find(p => p.proposalId === proposalId);
             window.state.pendingRequests = window.state.pendingRequests.filter(p => p.proposalId !== proposalId);
+            if (rejected) { try { window.recordProposalResult(rejected.proposedBy, rejected.title, 'rejected'); } catch (e) { } }
             await window.syncPendingRequests();
             if (window.renderPendingRequests) window.renderPendingRequests();
             window.showSaveStatus("تم رفض وحذف الطلب ❌");
         };
 
         window.deleteFromBase = async function (id) {
-            if (!window.isAdmin() || !confirm("هل أنت متأكد من حذف هذه الترنيمة من المكتبة الأساسية للجميع؟")) return;
+            if (!window.isAdmin() || !(await window.uiConfirm("هل أنت متأكد من حذف هذه الترنيمة من المكتبة الأساسية للجميع؟", { okText: 'نعم، احذف', danger: true }))) return;
             window.state.baseLibrary = window.state.baseLibrary.filter(s => s.id !== id);
             await window.syncBaseLibrary();
             if (window.renderBaseLibrary) window.renderBaseLibrary();
@@ -2234,7 +2526,7 @@
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
         import { getAuth, signInWithCustomToken, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { getFirestore, doc, setDoc, getDoc, getDocFromServer, onSnapshot, enableIndexedDbPersistence, collection, getDocs, deleteDoc, waitForPendingWrites } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, setDoc, getDoc, getDocFromServer, onSnapshot, collection, getDocs, deleteDoc, waitForPendingWrites } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
         window.firebaseDoc = doc;
         window.firebaseSetDoc = setDoc;
@@ -2268,16 +2560,15 @@
             if (Object.keys(firebaseConfig).length > 0 && firebaseConfig.apiKey) {
                 const app = initializeApp(firebaseConfig);
                 window.auth = getAuth(app);
-                window.db = getFirestore(app);
-
-                // Enable offline caching / PWA persistence
-                enableIndexedDbPersistence(window.db).catch((err) => {
-                    if (err.code == 'failed-precondition') {
-                        console.warn('Multiple tabs open, offline persistence can only be enabled in one tab at a time.');
-                    } else if (err.code == 'unimplemented') {
-                        console.warn('The current browser does not support all of the features required to enable persistence');
-                    }
-                });
+                // تخزين محلي للعمل بدون إنترنت (يدعم أكتر من تاب في نفس الوقت)
+                try {
+                    window.db = initializeFirestore(app, {
+                        localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
+                    });
+                } catch (cacheErr) {
+                    console.warn('Persistent cache unavailable, falling back to default Firestore', cacheErr);
+                    window.db = getFirestore(app);
+                }
 
                 const initAuth = async () => {
                     window.setCloudStatus('connecting');
@@ -2299,6 +2590,20 @@
                 };
                 initAuth();
 
+                // لو فاتح التطبيق من غير نت ومعاك حساب محفوظ: كمّل بالبيانات المخزنة على الجهاز
+                setTimeout(() => {
+                    try {
+                        if (!window.activeAccount && navigator.onLine === false) {
+                            const u = localStorage.getItem('taraneem_username');
+                            const pw = localStorage.getItem('taraneem_password');
+                            if (u && pw) {
+                                window.finishLoginSetup(u, pw);
+                                window.showSaveStatus('تم الدخول بدون إنترنت 📴');
+                            }
+                        }
+                    } catch (e) { }
+                }, 3500);
+
                 onAuthStateChanged(window.auth, (user) => {
                     console.log("Firebase Auth State Changed:", user ? "User Authenticated" : "No User");
                     if (user) {
@@ -2312,7 +2617,7 @@
                             const savedPass = localStorage.getItem('taraneem_password');
                             if (savedUser && savedPass) {
                                 console.log("Attempting Auto-Login for:", savedUser);
-                                window.loginCustom(savedUser, savedPass);
+                                window.loginCustom(savedUser, savedPass, true);
                             } else {
                                 window.setCloudStatus('connected');
                             }
@@ -2405,6 +2710,12 @@
                     <input type="text" id="searchBaseLibrary" placeholder="ابحث في الترانيم الرسمية المعتمدة..."
                         style="padding-right: 2.75rem; padding-left: 1rem; border-radius: var(--border-radius);" oninput="window.renderBaseLibrary()">
                 </div>
+                <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom: var(--spacing-md);">
+                    <select class="sort-select" onchange="setLibrarySort(this.value)" title="ترتيب الترانيم">
+                        <option value="alpha">ترتيب: أبجدي</option><option value="recent">ترتيب: الأحدث</option>
+                    </select>
+                    <div id="baseTagBar" class="tag-bar"></div>
+                </div>
                 <div id="baseLibraryList" class="scroll-list"></div>
             </div>
 
@@ -2439,6 +2750,12 @@
                     <input type="file" id="importBackupInput" accept=".json" style="display: none;"
                         onchange="importLibraryFromFile(event)">
                 </div>
+                <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom: var(--spacing-md);">
+                    <select class="sort-select" onchange="setLibrarySort(this.value)" title="ترتيب الترانيم">
+                        <option value="alpha">ترتيب: أبجدي</option><option value="recent">ترتيب: الأحدث</option><option value="fav">ترتيب: المفضلة أولاً</option>
+                    </select>
+                    <div id="libraryTagBar" class="tag-bar"></div>
+                </div>
                 <div id="libraryList" class="scroll-list"></div>
             </div>
 
@@ -2454,6 +2771,7 @@
                 <p style="color:#636e72; margin-bottom: 15px;">إضافة وتعديل وحذف حسابات المستخدمين:</p>
                 <div style="margin-bottom: 20px;">
                     <button class="btn-solid-primary" onclick="openUserModal()"><i data-lucide="user-plus"></i> إضافة مستخدم</button>
+                    <button class="btn-warning" style="border-radius: 50px; padding: 10px 20px; margin-right: 8px;" onclick="showErrorLog()"><i data-lucide="activity"></i> سجل الأخطاء</button>
                 </div>
                 <div id="usersList" class="scroll-list"></div>
             </div>
@@ -2511,6 +2829,9 @@
                         title="تفعيل/إلغاء وضع إضافة الكوردات"><i data-lucide="edit-3"></i> <span
                             class="hide-mobile">إضافة
                             كوردات</span></button>
+                    <button id="btnToggleNotesMode" class="btn-edit-mode" onclick="toggleNotesMode()"
+                        title="إضافة وتعديل الملحوظات على الأسطر"><i data-lucide="sticky-note"></i> <span
+                            class="hide-mobile">ملحوظات</span></button>
                     <div style="width: 2px; height: 20px; background: var(--shadow-dark); margin: 0 5px;"></div>
                     <button class="btn-warning" style="color: #d35400;" onclick="togglePerformanceMode(true)"><i
                             data-lucide="play-circle"></i> <b>وضع العزف</b></button>
@@ -2549,6 +2870,11 @@
                         <input id="tempo" type="number" placeholder="BPM"
                             style="direction: ltr; text-align: right; font-weight: bold;"
                             oninput="handleStateChange(); updatePreviewKey()">
+                    </div>
+
+                    <div class="input-group" style="grid-column: 1 / -1;">
+                        <label><i data-lucide="bookmark"></i> التصنيفات (اختياري — افصل بينها بفاصلة)</label>
+                        <input id="tags" placeholder="مثال: سجود، افتتاح، عيد" oninput="handleStateChange()">
                     </div>
 
                     <div class="input-group" style="grid-column: 1 / -1;">
@@ -2810,6 +3136,10 @@
                         data-lucide="plus"></i></button>
             </div>
 
+            <button id="btnPerfNotes" onclick="cycleNotesView()" title="الملحوظات: مفتوحة / مختصرة / مخفية"
+                style="background: rgba(255,255,255,0.1); color: white; border: none; padding: 8px 10px; border-radius: 8px; cursor: pointer; display:flex; align-items:center; gap:6px;"><i
+                    data-lucide="sticky-note"></i> <span id="perfNotesLabel" class="perf-hide-mobile">ملحوظات</span></button>
+
             <div id="setlistControlsContainer" style="display:none; align-items: center; gap: 10px;">
                 <div class="perf-divider" style="width: 1px; height: 30px; background: rgba(255,255,255,0.2); margin: 0 5px;"></div>
                 <button id="btnPrevSong" onclick="navigateSetlist(-1)"><i data-lucide="skip-back"></i> <span class="perf-hide-mobile">السابق</span></button>
@@ -3003,9 +3333,13 @@
             </div>
 
             <p style="font-size: 0.95rem; color: #636e72; margin-bottom: 15px; line-height: 1.6;">
-                قم بلصق النص الناتج من <b>أداة المستخرج الذكي للكوردات</b> في هذا المربع. سيقوم التطبيق بفك شفرة
-                الكوردات ووضعها في مكانها الصحيح تلقائياً.
+                الصق النص هنا (بصيغة <b>[C]كلمات</b>)، أو اختار ملف <b>.txt / ChordPro</b> وهنحوّله تلقائياً، حتى لو
+                الكوردات مكتوبة فوق الكلمات. راجع النص وبعدين اضغط «استيراد».
             </p>
+            <div style="margin-bottom: 12px;">
+                <button class="btn-primary" style="padding: 8px 16px; border-radius: 12px;" onclick="document.getElementById('smartImportFile').click()"><i data-lucide="upload"></i> اختيار ملف</button>
+                <input type="file" id="smartImportFile" accept=".txt,.cho,.crd,.chordpro,.chopro,.pro,.md,text/plain" style="display:none" onchange="loadSmartImportFile(event)">
+            </div>
 
             <textarea id="smartImportText" placeholder="مثال:&#10;#القرار&#10;[C]يسوع [Am]بيحبك..."
                 style="height: 200px; margin-bottom: 20px; font-family: monospace;"></textarea>
@@ -3054,7 +3388,7 @@
             isDarkMode: true, originalKey: "", tempo: "",
             isEditMode: false, copiedSection: null, currentSongId: null,
             editingMode: 'private',
-            library: [], baseLibrary: [], pendingRequests: [], setlists: [], expandedSetlists: {},
+            library: [], baseLibrary: [], pendingRequests: [], setlists: [], tombstones: {}, personalNotes: {}, publicNotes: [], notesMode: false, noteMove: null, expandedSetlists: {},
             scrollInterval: null, isScrolling: false, activeSetlistIndex: -1, activeSetlistSongs: []
         };
 
@@ -3100,7 +3434,11 @@
 
         // --- دوال الواجهة والـ DOM ---
         function generateLineId() { return 'line_' + Math.random().toString(36).substr(2, 9); }
-        window.generateId = function () { return Date.now().toString(36); };
+        window.generateId = function () {
+            // وقت + عشوائي + عدّاد: مفيش تكرار حتى لو اتنادت 100 مرة في نفس الميلي ثانية
+            window._idCounter = (window._idCounter || 0) + 1;
+            return Date.now().toString(36) + Math.random().toString(36).slice(2, 7) + window._idCounter.toString(36);
+        };
 
         function toggleEditMode() {
             state.isEditMode = !state.isEditMode;
@@ -3159,6 +3497,7 @@
                 title: document.getElementById("title") ? document.getElementById("title").value : "بدون عنوان",
                 key: document.getElementById("key") ? document.getElementById("key").value : "",
                 tempo: document.getElementById("tempo") ? document.getElementById("tempo").value : "",
+                tags: document.getElementById("tags") ? document.getElementById("tags").value : "",
                 originalKey: state.originalKey,
                 lyrics: document.getElementById("lyrics") ? document.getElementById("lyrics").value : "",
                 headerFontSize: document.getElementById("headerFontSizeRange") ? document.getElementById("headerFontSizeRange").value : "36",
@@ -3168,13 +3507,14 @@
                 logoSize: document.getElementById("logoSizeRange") ? document.getElementById("logoSizeRange").value : "180",
                 chordMap: state.chordMap,
                 lineIds: state.lineIds,
+                notes: JSON.parse(JSON.stringify(state.publicNotes || [])),
                 logo: state.logoDataUrl
             };
         }
 
         async function saveToLibrary() {
             const data = getCurrentEditorData();
-            if (!data.lyrics.trim()) { alert("لا يمكن حفظ ترنيمة بدون كلمات!"); return; }
+            if (!data.lyrics.trim()) { window.uiAlert("لا يمكن حفظ ترنيمة بدون كلمات!"); return; }
 
             // إذا كان في وضع تعديل الأساسية، واليوزر ضغط على (مكتبتي) بالخطأ، نعطيها ID جديد لتصبح في الخاصة
             if (!state.currentSongId || state.editingMode === 'base') {
@@ -3185,21 +3525,21 @@
             data.timestamp = Date.now();
 
             const idx = state.library.findIndex(s => s.id === state.currentSongId);
-            if (idx > -1) { state.library[idx] = data; } else { state.library.push(data); }
+            if (idx > -1) { if (state.library[idx].fav) data.fav = true; state.library[idx] = data; } else { state.library.push(data); }
             
             if (window.renderLibraryList) window.renderLibraryList();
             
             window.showSaveStatus("جاري الحفظ في مكتبتك...");
             if (window.syncCloudData) { 
                 const ok = await window.syncCloudData(); 
-                if (ok) window.showSaveStatus("تم الحفظ في مكتبتك بنجاح ✔️");
+                if (ok) { clearDraft(); window.showSaveStatus("تم الحفظ في مكتبتك بنجاح ✔️"); }
             }
         }
 
         window.saveToBaseLibrary = async function () {
             if (!window.isAdmin()) return;
             const data = getCurrentEditorData();
-            if (!data.lyrics.trim()) { alert("لا يمكن حفظ ترنيمة فارغة!"); return; }
+            if (!data.lyrics.trim()) { window.uiAlert("لا يمكن حفظ ترنيمة فارغة!"); return; }
 
             // Check if a song with the same title already exists in the Base Library
             const existingInBase = state.baseLibrary.find(s => s.title.trim() === data.title.trim());
@@ -3220,7 +3560,7 @@
                 const ok = await window.syncBaseLibrary();
                 if (!ok) {
                     window.showSaveStatus("تعذّر الحفظ في الأساسية — الترنيمة ظاهرة محلياً فقط ⚠️");
-                }
+                } else { clearDraft(); }
             }
         };
 
@@ -3235,18 +3575,22 @@
         }
 
         window.applyAutosaveData = function (data) {
+            clearDraft();
             state.currentSongId = data.id || null;
             state.originalKey = data.originalKey || data.key || "";
             if (document.getElementById("title")) document.getElementById("title").value = data.title || "";
             if (document.getElementById("key")) document.getElementById("key").value = data.key || "";
             if (document.getElementById("tempo")) document.getElementById("tempo").value = data.tempo || "";
+            if (document.getElementById("tags")) document.getElementById("tags").value = Array.isArray(data.tags) ? data.tags.join('، ') : (data.tags || "");
 
             const textarea = document.getElementById("lyrics");
             if (textarea) textarea.value = data.lyrics || "";
             state.lastLines = (data.lyrics || "").split('\n');
             const linesCount = state.lastLines.length;
 
-            state.lineIds = data.lineIds && data.lineIds.length === linesCount ? [...data.lineIds] : Array.from({ length: linesCount }, () => generateLineId());
+            state.lineIds = data.lineIds && data.lineIds.length === linesCount ? [...data.lineIds]
+                : ((data.id && (!data.lineIds || !data.lineIds.length) && window.defaultLineIds) ? window.defaultLineIds(data.id, linesCount) : Array.from({ length: linesCount }, () => generateLineId()));
+            state.publicNotes = Array.isArray(data.notes) ? JSON.parse(JSON.stringify(data.notes)) : [];
 
             if (data.headerFontSize && document.getElementById("headerFontSizeRange")) document.getElementById("headerFontSizeRange").value = data.headerFontSize;
             if (data.fontSize && document.getElementById("fontSizeRange")) document.getElementById("fontSizeRange").value = data.fontSize;
@@ -3266,16 +3610,29 @@
         }
 
         function deleteFromLibrary(id) {
-            if (confirm("تأكيد حذف الترنيمة نهائياً من مكتبتك؟")) {
-                state.library = state.library.filter(s => s.id !== id);
-                state.setlists.forEach(list => {
-                    if (list.songs.includes(id)) { list.songs = list.songs.filter(songId => songId !== id); }
+            const idx = state.library.findIndex(s => s.id === id);
+            if (idx < 0) return;
+            const song = state.library[idx];
+            const positions = state.setlists.filter(l => l.songs.includes(id)).map(l => ({ listId: l.id, index: l.songs.indexOf(id) }));
+            state.library.splice(idx, 1);
+            window.addTombstone(id);
+            state.setlists.forEach(list => { if (list.songs.includes(id)) list.songs = list.songs.filter(songId => songId !== id); });
+            if (state.currentSongId === id && state.editingMode === 'private') clearInputs(true);
+            if (window.renderLibraryList) window.renderLibraryList();
+            if (window.renderSetlists) window.renderSetlists();
+            if (window.syncCloudData) window.syncCloudData();
+            window.showUndoToast('تم حذف "' + (song.title || 'بدون عنوان') + '"', function () {
+                song.timestamp = Date.now(); // أحدث من وقت الحذف، فالمزامنة تعتبرها ترنيمة حيّة
+                state.library.splice(Math.min(idx, state.library.length), 0, song);
+                positions.forEach(p => {
+                    const l = state.setlists.find(x => x.id === p.listId);
+                    if (l && !l.songs.includes(id)) l.songs.splice(Math.min(p.index, l.songs.length), 0, id);
                 });
-                if (state.currentSongId === id && state.editingMode === 'private') clearInputs(true);
                 if (window.renderLibraryList) window.renderLibraryList();
                 if (window.renderSetlists) window.renderSetlists();
-                if (window.syncCloudData) { window.syncCloudData(); }
-            }
+                if (window.syncCloudData) window.syncCloudData();
+                window.showSaveStatus('تم استرجاع الترنيمة ✅');
+            });
         }
 
         // إعداد الإيقونات وحالة التنبيهات
@@ -3317,12 +3674,13 @@
 
         window.exportLibraryToFile = function () {
             if (state.library.length === 0 && state.setlists.length === 0) {
-                alert("المكتبة فارغة لا يوجد ما يمكن تصديره.");
+                window.uiAlert("المكتبة فارغة لا يوجد ما يمكن تصديره.");
                 return;
             }
             const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify({
                 library: state.library,
-                setlists: state.setlists
+                setlists: state.setlists,
+                notes: state.personalNotes || {}
             }));
             const downloadAnchorNode = document.createElement('a');
             downloadAnchorNode.setAttribute("href", dataStr);
@@ -3344,15 +3702,16 @@
                     if (importedData && Array.isArray(importedData.library)) {
                         state.library = importedData.library;
                         state.setlists = importedData.setlists || [];
+                        if (importedData.notes && typeof importedData.notes === 'object') state.personalNotes = Object.assign({}, state.personalNotes || {}, importedData.notes);
                         if (window.renderLibraryList) window.renderLibraryList();
                         if (window.renderSetlists) window.renderSetlists();
                         if (window.syncCloudData) { await window.syncCloudData(); }
                         if (window.showSaveStatus) window.showSaveStatus("تم استرداد النسخة الاحتياطية بنجاح 📤");
                     } else {
-                        alert("ملف غير صالح أو لا يحتوي على بنية المكتبة الصحيحة.");
+                        window.uiAlert("ملف غير صالح أو لا يحتوي على بنية المكتبة الصحيحة.");
                     }
                 } catch (error) {
-                    alert("عذراً، حدث خطأ أثناء قراءة الملف. تأكد من أنه ملف JSON صالح.");
+                    window.uiAlert("عذراً، حدث خطأ أثناء قراءة الملف. تأكد من أنه ملف JSON صالح.");
                 }
                 event.target.value = ''; // Reset input
             };
@@ -3373,29 +3732,33 @@
                     if (window.lucide) window.lucide.createIcons(); return;
                 }
 
-                const sortedLibrary = [...state.library].sort((a, b) => a.title.localeCompare(b.title, 'ar'));
+                window.renderTagBar('libraryTagBar', state.library, 'lib');
+                const sortedLibrary = window.sortSongs([...state.library]);
                 sortedLibrary.forEach(song => {
+                    if (!window.songMatchesTag('lib', song)) return;
                     if (search) {
                         const s = search.toLowerCase();
                         const matchTitle = song.title && song.title.toLowerCase().includes(s);
                         const matchLyrics = song.lyrics && song.lyrics.toLowerCase().includes(s);
                         const matchKey = song.key && song.key.toLowerCase() === s.trim();
-                        if (!matchTitle && !matchLyrics && !matchKey) return;
+                        if (!matchTitle && !matchLyrics && !matchKey && !window.songTags(song).some(t => t.toLowerCase().includes(s))) return;
                     }
                     const item = document.createElement('div');
                     item.className = 'list-item';
                     item.innerHTML = `
                         <div class="list-item-info">
-                            <strong>${song.title}</strong>
-                            <span>Key: ${song.key || '-'}</span>
+                            <strong>${escapeHtml(song.title)}</strong>
+                            <span>Key: ${escapeHtml(song.key || '-')}</span>
+                            ${window.tagsLineHtml(song)}
                         </div>
                         <div class="list-item-actions">
-                            <button class="btn-icon" style="color: #ff4757;" title="عرض في وضع العزف" onclick="playLocalSong('${song.id}')"><i data-lucide="play" style="margin-left: -2px;"></i></button>
-                            <button class="btn-primary btn-icon" title="تحميل صفحة العزف كـ PDF" onclick="downloadSongAsPDF('${song.id}')"><i data-lucide="file-down"></i></button>
-                            <button class="btn-primary btn-icon" title="إضافة لقائمة خدمة" onclick="openAddToSetlistModal('${song.id}')"><i data-lucide="list-plus"></i></button>
-                            <button class="btn-primary btn-icon" title="فتح" onclick="loadFromLibrary('${song.id}')"><i data-lucide="folder-open"></i></button>
-                            <button class="btn-warning btn-icon" title="اقتراح للمكتبة الأساسية" onclick="proposeSong('${song.id}')"><i data-lucide="share"></i></button>
-                            <button class="btn-danger btn-icon" title="حذف" onclick="deleteFromLibrary('${song.id}')"><i data-lucide="trash-2"></i></button>
+                            <button class="btn-icon fav-btn ${song.fav ? 'active' : ''}" title="${song.fav ? 'إزالة من المفضلة' : 'إضافة للمفضلة'}" onclick="toggleFavorite(${jsArg(song.id)})"><i data-lucide="star"></i></button>
+                            <button class="btn-icon" style="color: #ff4757;" title="عرض في وضع العزف" onclick="playLocalSong(${jsArg(song.id)})"><i data-lucide="play" style="margin-left: -2px;"></i></button>
+                            <button class="btn-primary btn-icon" title="تحميل صفحة العزف كـ PDF" onclick="downloadSongAsPDF(${jsArg(song.id)})"><i data-lucide="file-down"></i></button>
+                            <button class="btn-primary btn-icon" title="إضافة لقائمة خدمة" onclick="openAddToSetlistModal(${jsArg(song.id)})"><i data-lucide="list-plus"></i></button>
+                            <button class="btn-primary btn-icon" title="فتح" onclick="loadFromLibrary(${jsArg(song.id)})"><i data-lucide="folder-open"></i></button>
+                            <button class="btn-warning btn-icon" title="اقتراح للمكتبة الأساسية" onclick="proposeSong(${jsArg(song.id)})"><i data-lucide="share"></i></button>
+                            <button class="btn-danger btn-icon" title="حذف" onclick="deleteFromLibrary(${jsArg(song.id)})"><i data-lucide="trash-2"></i></button>
                         </div>
                     `;
                     container.appendChild(item);
@@ -3428,20 +3791,22 @@
                     if (window.lucide) window.lucide.createIcons(); return;
                 }
 
-                const sortedBaseLibrary = [...state.baseLibrary].sort((a, b) => a.title.localeCompare(b.title, 'ar'));
+                window.renderTagBar('baseTagBar', state.baseLibrary, 'base');
+                const sortedBaseLibrary = window.sortSongs([...state.baseLibrary]);
                 sortedBaseLibrary.forEach(song => {
+                    if (!window.songMatchesTag('base', song)) return;
                     if (search) {
                         const s = search.toLowerCase();
                         const matchTitle = song.title && song.title.toLowerCase().includes(s);
                         const matchLyrics = song.lyrics && song.lyrics.toLowerCase().includes(s);
                         const matchKey = song.key && song.key.toLowerCase() === s.trim();
-                        if (!matchTitle && !matchLyrics && !matchKey) return;
+                        if (!matchTitle && !matchLyrics && !matchKey && !window.songTags(song).some(t => t.toLowerCase().includes(s))) return;
                     }
                     let adminActions = '';
                     if (window.isAdmin()) {
                         adminActions = `
-                            <button class="btn-primary btn-icon" title="فتح" onclick="loadFromBaseForEdit('${song.id}')"><i data-lucide="folder-open"></i></button>
-                            <button class="btn-danger btn-icon" title="حذف من الأساسية" onclick="deleteFromBase('${song.id}')"><i data-lucide="trash"></i></button>
+                            <button class="btn-primary btn-icon" title="فتح" onclick="loadFromBaseForEdit(${jsArg(song.id)})"><i data-lucide="folder-open"></i></button>
+                            <button class="btn-danger btn-icon" title="حذف من الأساسية" onclick="deleteFromBase(${jsArg(song.id)})"><i data-lucide="trash"></i></button>
                         `;
                     }
 
@@ -3449,14 +3814,15 @@
                     item.className = 'list-item';
                     item.innerHTML = `
                         <div class="list-item-info">
-                            <strong>${song.title} <i data-lucide="check-badge" style="color:#f1c40f; width:18px; display:inline-block; vertical-align:middle;" title="نسخة معتمدة"></i></strong>
-                            <span>Key: ${song.key || '-'}</span>
+                            <strong>${escapeHtml(song.title)} <i data-lucide="badge-check" style="color:#f1c40f; width:18px; display:inline-block; vertical-align:middle;" title="نسخة معتمدة"></i></strong>
+                            <span>Key: ${escapeHtml(song.key || '-')}</span>
+                            ${window.tagsLineHtml(song)}
                         </div>
                         <div class="list-item-actions">
-                            <button class="btn-icon" style="color: #ff4757; margin-left: 5px;" title="عرض في وضع العزف" onclick="playBaseSong('${song.id}')"><i data-lucide="play" style="margin-left: -2px;"></i></button>
-                            <button class="btn-primary btn-icon" title="تحميل صفحة العزف كـ PDF" onclick="downloadSongAsPDF('${song.id}')"><i data-lucide="file-down"></i></button>
-                            <button class="btn-primary btn-icon" title="إضافة لقائمة خدمة" onclick="openAddToSetlistModal('${song.id}')"><i data-lucide="list-plus"></i></button>
-                            <button class="btn-success" style="padding: 8px 15px; border-radius: 12px;" title="نسخ إلى مكتبتي الخاصة لتعديلها" onclick="cloneToPrivate('${song.id}')"><i data-lucide="copy"></i> نسخ لمكتبتي</button>
+                            <button class="btn-icon" style="color: #ff4757; margin-left: 5px;" title="عرض في وضع العزف" onclick="playBaseSong(${jsArg(song.id)})"><i data-lucide="play" style="margin-left: -2px;"></i></button>
+                            <button class="btn-primary btn-icon" title="تحميل صفحة العزف كـ PDF" onclick="downloadSongAsPDF(${jsArg(song.id)})"><i data-lucide="file-down"></i></button>
+                            <button class="btn-primary btn-icon" title="إضافة لقائمة خدمة" onclick="openAddToSetlistModal(${jsArg(song.id)})"><i data-lucide="list-plus"></i></button>
+                            <button class="btn-success" style="padding: 8px 15px; border-radius: 12px;" title="نسخ إلى مكتبتي الخاصة لتعديلها" onclick="cloneToPrivate(${jsArg(song.id)})"><i data-lucide="copy"></i> نسخ لمكتبتي</button>
                             ${adminActions}
                         </div>
                     `;
@@ -3483,13 +3849,13 @@
                     item.className = 'list-item';
                     item.innerHTML = `
                         <div class="list-item-info">
-                            <strong>${req.title}</strong>
-                            <div style="font-size:0.85rem; color:#636e72; margin-top:5px;">بواسطة: <b style="color:var(--primary-color);">${req.proposedBy}</b></div>
+                            <strong>${escapeHtml(req.title)}</strong>
+                            <div style="font-size:0.85rem; color:#636e72; margin-top:5px;">بواسطة: <b style="color:var(--primary-color);">${escapeHtml(req.proposedBy)}</b></div>
                         </div>
                         <div class="list-item-actions">
-                            <button class="btn-primary" style="padding: 8px 15px; border-radius: 12px;" onclick="previewPendingRequest('${req.proposalId}')" title="فتح"><i data-lucide="folder-open"></i> فتح</button>
-                            <button class="btn-success" style="padding: 8px 15px; border-radius: 12px;" onclick="acceptProposal('${req.proposalId}')"><i data-lucide="check"></i> قبول</button>
-                            <button class="btn-danger" style="padding: 8px 15px; border-radius: 12px;" onclick="rejectProposal('${req.proposalId}')"><i data-lucide="x"></i> رفض</button>
+                            <button class="btn-primary" style="padding: 8px 15px; border-radius: 12px;" onclick="previewPendingRequest(${jsArg(req.proposalId)})" title="فتح"><i data-lucide="folder-open"></i> فتح</button>
+                            <button class="btn-success" style="padding: 8px 15px; border-radius: 12px;" onclick="acceptProposal(${jsArg(req.proposalId)})"><i data-lucide="check"></i> قبول</button>
+                            <button class="btn-danger" style="padding: 8px 15px; border-radius: 12px;" onclick="rejectProposal(${jsArg(req.proposalId)})"><i data-lucide="x"></i> رفض</button>
                         </div>
                     `;
                     container.appendChild(item);
@@ -3521,11 +3887,11 @@
                             item.className = 'list-item';
                             item.innerHTML = `
                                 <div class="list-item-info">
-                                    <strong>${u.username}</strong>
+                                    <strong>${escapeHtml(u.username)}</strong>
                                 </div>
                                 <div class="list-item-actions">
-                                    <button class="btn-primary btn-icon" title="تعديل" onclick="openUserModal('${u.username}')"><i data-lucide="pencil"></i></button>
-                                    <button class="btn-danger btn-icon" title="حذف" onclick="deleteUser('${u.username}')" ${u.username === 'karim' ? 'disabled' : ''}><i data-lucide="trash-2"></i></button>
+                                    <button class="btn-primary btn-icon" title="تعديل" onclick="openUserModal(${jsArg(u.username)})"><i data-lucide="pencil"></i></button>
+                                    <button class="btn-danger btn-icon" title="حذف" onclick="deleteUser(${jsArg(u.username)})" ${u.username === 'karim' ? 'disabled' : ''}><i data-lucide="trash-2"></i></button>
                                 </div>
                             `;
                             container.appendChild(item);
@@ -3577,20 +3943,20 @@
             const username = (userInput?.value || '').trim();
             const password = (passInput?.value || '').trim();
             const isEdit = !!editInput?.value;
-            if (!username) { alert('يرجى إدخال اسم المستخدم'); return; }
-            if (!isEdit && !password) { alert('يرجى إدخال كلمة المرور'); return; }
+            if (!username) { window.uiAlert('يرجى إدخال اسم المستخدم'); return; }
+            if (!isEdit && !password) { window.uiAlert('يرجى إدخال كلمة المرور'); return; }
             try {
                 const docRef = window.firebaseDoc(window.db, 'artifacts', window.appId, 'public', 'data', 'taraneem_accounts', username);
                 if (isEdit) {
                     const snap = await window.firebaseGetDoc(docRef);
-                    if (!snap.exists()) { alert('المستخدم غير موجود'); return; }
+                    if (!snap.exists()) { window.uiAlert('المستخدم غير موجود'); return; }
                     const data = { ...snap.data() };
                     if (password) data.password = password;
                     await window.firebaseSetDoc(docRef, data, { merge: true });
                     if (window.showSaveStatus) window.showSaveStatus('تم تحديث المستخدم بنجاح ✔️');
                 } else {
                     const snap = await window.firebaseGetDoc(docRef);
-                    if (snap.exists()) { alert('اسم المستخدم مستخدم مسبقاً'); return; }
+                    if (snap.exists()) { window.uiAlert('اسم المستخدم مستخدم مسبقاً'); return; }
                     await window.firebaseSetDoc(docRef, { password, dataPayload: JSON.stringify({ library: [], setlists: [] }) });
                     if (window.showSaveStatus) window.showSaveStatus('تم إضافة المستخدم بنجاح ✔️');
                 }
@@ -3598,14 +3964,14 @@
                 if (window.renderUsersList) window.renderUsersList();
             } catch (e) {
                 console.error(e);
-                alert('حدث خطأ: ' + (e.message || 'غير معروف'));
+                window.uiAlert('حدث خطأ: ' + (e.message || 'غير معروف'));
             }
         };
 
         window.deleteUser = async function (username) {
             if (!window.isAdmin() || !window.db) return;
             if (username === 'karim') return;
-            if (!confirm('هل أنت متأكد من حذف المستخدم "' + username + '"؟ سيتم حذف جميع بياناته.')) return;
+            if (!(await window.uiConfirm('هل أنت متأكد من حذف المستخدم "' + username + '"؟ سيتم حذف جميع بياناته.', { okText: 'نعم، احذف', danger: true }))) return;
             try {
                 const docRef = window.firebaseDoc(window.db, 'artifacts', window.appId, 'public', 'data', 'taraneem_accounts', username);
                 await window.firebaseDeleteDoc(docRef);
@@ -3613,7 +3979,7 @@
                 if (window.renderUsersList) window.renderUsersList();
             } catch (e) {
                 console.error(e);
-                alert('حدث خطأ: ' + (e.message || 'غير معروف'));
+                window.uiAlert('حدث خطأ: ' + (e.message || 'غير معروف'));
             }
         };
 
@@ -3676,10 +4042,10 @@
                         const song = state.library.find(s => s.id === songId) || state.baseLibrary.find(s => s.id === songId);
                         if (song) {
                             validSongCount++;
-                            const keyBadge = song.key ? `<span style="font-size:0.8rem; color:var(--primary-color); margin-right:8px; display:inline-block; direction:ltr;">[${song.key}]</span>` : '';
+                            const keyBadge = song.key ? `<span style="font-size:0.8rem; color:var(--primary-color); margin-right:8px; display:inline-block; direction:ltr;">[${escapeHtml(song.key)}]</span>` : '';
                             songsHtml += `<div 
                                 class="sortable-item"
-                                data-list-id="${list.id}"
+                                data-list-id="${escapeHtml(list.id)}"
                                 data-song-idx="${idx}"
                                 data-song-id="${songId}"
                                 style="display:flex; justify-content:space-between; align-items:center; font-size:0.95rem; padding:8px 10px; background:var(--bg-color); border-radius:8px; margin-bottom:5px; transition: opacity 0.2s;"
@@ -3687,12 +4053,12 @@
                                 <span style="display:flex; align-items:center; gap:6px;">
                                     <i data-lucide="grip-vertical" class="grip-handle" style="width:14px; height:14px; opacity:0.4; flex-shrink:0; cursor:grab;"></i>
                                     <b>${displayNum++}.</b>
-                                    <span style="margin-right:4px;">${song.title}</span>${keyBadge}${state.baseLibrary.find(s => s.id === songId) ? '<i data-lucide="shield-check" style="width:14px; color:#ff4757; margin-right:4px;" title="من الأساسية"></i>' : ''}
+                                    <span style="margin-right:4px;">${escapeHtml(song.title)}</span>${keyBadge}${state.baseLibrary.find(s => s.id === songId) ? '<i data-lucide="shield-check" style="width:14px; color:#ff4757; margin-right:4px;" title="من الأساسية"></i>' : ''}
                                 </span>
                                 <div style="display:flex; gap:4px; align-items:center;">
-                                    ${idx > 0 ? `<button class="btn-icon" style="padding:4px; color:var(--primary-color); box-shadow:none; background:transparent;" onclick="event.stopPropagation(); window.moveSongUpInSetlist('${list.id}', ${idx})"><i data-lucide="chevron-up" style="width:16px;"></i></button>` : `<div style="width:24px;"></div>`}
-                                    ${idx < list.songs.length - 1 ? `<button class="btn-icon" style="padding:4px; color:var(--primary-color); box-shadow:none; background:transparent;" onclick="event.stopPropagation(); window.moveSongDownInSetlist('${list.id}', ${idx})"><i data-lucide="chevron-down" style="width:16px;"></i></button>` : `<div style="width:24px;"></div>`}
-                                    <button class="btn-icon btn-danger" style="padding:4px; box-shadow:none; background:transparent; margin-left: 8px;" onclick="removeSongFromSetlist('${list.id}', '${songId}')"><i data-lucide="x" style="width:16px;"></i></button>
+                                    ${idx > 0 ? `<button class="btn-icon" style="padding:4px; color:var(--primary-color); box-shadow:none; background:transparent;" onclick="event.stopPropagation(); window.moveSongUpInSetlist(${jsArg(list.id)}, ${idx})"><i data-lucide="chevron-up" style="width:16px;"></i></button>` : `<div style="width:24px;"></div>`}
+                                    ${idx < list.songs.length - 1 ? `<button class="btn-icon" style="padding:4px; color:var(--primary-color); box-shadow:none; background:transparent;" onclick="event.stopPropagation(); window.moveSongDownInSetlist(${jsArg(list.id)}, ${idx})"><i data-lucide="chevron-down" style="width:16px;"></i></button>` : `<div style="width:24px;"></div>`}
+                                    <button class="btn-icon btn-danger" style="padding:4px; box-shadow:none; background:transparent; margin-left: 8px;" onclick="removeSongFromSetlist(${jsArg(list.id)}, ${jsArg(songId)})"><i data-lucide="x" style="width:16px;"></i></button>
                                 </div>
                             </div>`;
                         }
@@ -3702,8 +4068,8 @@
                     const allSongs = [...state.library, ...state.baseLibrary.filter(b => !state.library.some(p => p.id === b.id))].sort((a, b) => a.title.localeCompare(b.title, 'ar'));
                     allSongs.forEach(s => {
                         if (!list.songs.includes(s.id)) {
-                            const keyStr = s.key ? ` [${s.key}]` : '';
-                            options += `<option value="${s.id}">${s.title}${keyStr}</option>`;
+                            const keyStr = s.key ? ` [${escapeHtml(s.key)}]` : '';
+                            options += `<option value="${escapeHtml(s.id)}">${escapeHtml(s.title)}${keyStr}</option>`;
                         }
                     });
 
@@ -3713,23 +4079,24 @@
 
                     item.innerHTML = `
                         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: ${isExpanded ? '15px' : '0'}; border-bottom: ${isExpanded ? '1px solid var(--bg-color)' : 'none'}; padding-bottom:${isExpanded ? '10px' : '0'};">
-                            <strong onclick="toggleSetlist('${list.id}')" style="cursor:pointer; color:var(--primary-color); font-size:1.2rem; display:flex; align-items:center; gap:8px; flex:1;">
+                            <strong onclick="toggleSetlist(${jsArg(list.id)})" style="cursor:pointer; color:var(--primary-color); font-size:1.2rem; display:flex; align-items:center; gap:8px; flex:1;">
                                 <i data-lucide="${chevronIcon}" style="width:20px; transition: transform 0.3s;"></i>
-                                <i data-lucide="bookmark"></i> ${list.name} 
+                                <i data-lucide="bookmark"></i> ${escapeHtml(list.name)} 
                                 <span style="font-size:0.8rem; background:var(--bg-color); padding:2px 8px; border-radius:10px;">${validSongCount}</span>
                             </strong>
                             <div style="display:flex; gap:8px;">
-                                ${state.setlists.indexOf(list) > 0 ? `<button class="btn-primary btn-icon" style="width: 32px; height: 32px; padding: 0; display: flex; align-items: center; justify-content: center; border-radius: 50%; box-shadow: 0 4px 10px rgba(0,0,0,0.15);" onclick="event.stopPropagation(); window.moveSetlistUp('${list.id}')"><i data-lucide="arrow-up" style="width:16px;"></i></button>` : ''}
-                                ${state.setlists.indexOf(list) < state.setlists.length - 1 ? `<button class="btn-primary btn-icon" style="width: 32px; height: 32px; padding: 0; display: flex; align-items: center; justify-content: center; border-radius: 50%; box-shadow: 0 4px 10px rgba(0,0,0,0.15);" onclick="event.stopPropagation(); window.moveSetlistDown('${list.id}')"><i data-lucide="arrow-down" style="width:16px;"></i></button>` : ''}
-                                <button class="btn-solid-primary" style="padding: 6px 15px; font-size:0.8rem;" onclick="event.stopPropagation(); playSetlist('${list.id}')"><i data-lucide="play" style="width:14px;"></i> عزف القائمة</button>
-                                <button class="btn-success btn-icon" style="padding: 6px;" onclick="console.log('Clicked share!'); event.stopPropagation(); shareSetlist('${list.id}')" title="مشاركة القائمة بطريقة ذكية عبر رابط"><i data-lucide="share-2" style="width:14px;"></i></button>
-                                <button class="btn-danger btn-icon" style="padding: 6px;" onclick="event.stopPropagation(); deleteSetlist('${list.id}')"><i data-lucide="trash" style="width:14px;"></i></button>
+                                ${state.setlists.indexOf(list) > 0 ? `<button class="btn-primary btn-icon" style="width: 32px; height: 32px; padding: 0; display: flex; align-items: center; justify-content: center; border-radius: 50%; box-shadow: 0 4px 10px rgba(0,0,0,0.15);" onclick="event.stopPropagation(); window.moveSetlistUp(${jsArg(list.id)})"><i data-lucide="arrow-up" style="width:16px;"></i></button>` : ''}
+                                ${state.setlists.indexOf(list) < state.setlists.length - 1 ? `<button class="btn-primary btn-icon" style="width: 32px; height: 32px; padding: 0; display: flex; align-items: center; justify-content: center; border-radius: 50%; box-shadow: 0 4px 10px rgba(0,0,0,0.15);" onclick="event.stopPropagation(); window.moveSetlistDown(${jsArg(list.id)})"><i data-lucide="arrow-down" style="width:16px;"></i></button>` : ''}
+                                <button class="btn-solid-primary" style="padding: 6px 15px; font-size:0.8rem;" onclick="event.stopPropagation(); playSetlist(${jsArg(list.id)})"><i data-lucide="play" style="width:14px;"></i> عزف القائمة</button>
+                                <button class="btn-primary btn-icon" style="padding: 6px;" onclick="event.stopPropagation(); downloadSetlistPDF(${jsArg(list.id)})" title="تنزيل القائمة كلها كملف PDF"><i data-lucide="file-down" style="width:14px;"></i></button>
+                            <button class="btn-success btn-icon" style="padding: 6px;" onclick="event.stopPropagation(); shareSetlist(${jsArg(list.id)})" title="مشاركة القائمة بطريقة ذكية عبر رابط"><i data-lucide="share-2" style="width:14px;"></i></button>
+                                <button class="btn-danger btn-icon" style="padding: 6px;" onclick="event.stopPropagation(); deleteSetlist(${jsArg(list.id)})"><i data-lucide="trash" style="width:14px;"></i></button>
                             </div>
                         </div>
                         <div style="display: ${contentDisplay};">
                             <div style="display:flex; flex-direction:column;">
                             <div id="songsList_${list.id}" style="margin-bottom:15px; max-height:350px; overflow-y:auto; padding-bottom:4px;">${songsHtml || '<div style="color:#aaa; font-size:0.9rem; text-align:center;">القائمة فارغة – أضف ترنيمة من القائمة أدناه</div>'}</div>
-                            <select onchange="addSongToSetlist('${list.id}', this.value); this.value='';" style="padding: 10px; font-size:0.9rem; font-weight:bold; cursor:pointer;">
+                            <select onchange="addSongToSetlist(${jsArg(list.id)}, this.value); this.value='';" style="padding: 10px; font-size:0.9rem; font-weight:bold; cursor:pointer;">
                                 ${options}
                             </select>
                         </div>
@@ -3798,11 +4165,20 @@
         };
 
         function deleteSetlist(id) {
-            if (confirm("حذف قائمة الخدمة؟ (لن يتم حذف الترانيم نفسها)")) {
-                state.setlists = state.setlists.filter(l => l.id !== id);
+            const idx = state.setlists.findIndex(l => l.id === id);
+            if (idx < 0) return;
+            const list = state.setlists[idx];
+            state.setlists.splice(idx, 1);
+            window.addTombstone(id);
+            if (window.syncCloudData) window.syncCloudData();
+            if (window.renderSetlists) window.renderSetlists();
+            window.showUndoToast('تم حذف قائمة "' + (list.name || '') + '" (الترانيم نفسها لم تُحذف)', function () {
+                list.updatedAt = Date.now();
+                state.setlists.splice(Math.min(idx, state.setlists.length), 0, list);
                 if (window.syncCloudData) window.syncCloudData();
                 if (window.renderSetlists) window.renderSetlists();
-            }
+                window.showSaveStatus('تم استرجاع القائمة ✅');
+            });
         }
 
         window.moveSetlistUp = function (id) {
@@ -3895,7 +4271,7 @@
                     btn.innerHTML = `
                         <span style="font-weight: bold; font-family: inherit;">
                             <i data-lucide="bookmark" style="width: 18px; display: inline-block; vertical-align: middle; margin-left: 5px;"></i> 
-                            ${list.name}
+                            ${escapeHtml(list.name)}
                         </span>
                         ${isAlreadyAdded ? '<span style="font-size: 0.8rem; color: #636e72;"><i data-lucide="check" style="width: 14px; margin-left: 3px;"></i> مضافة</span>' : '<i data-lucide="plus-circle" style="width: 18px; color: var(--primary-color);"></i>'}
                     `;
@@ -3996,7 +4372,7 @@
         function togglePerformanceMode(activate) {
             const lyricsEl = document.getElementById("lyrics");
             if (!lyricsEl || !lyricsEl.value.trim()) {
-                alert("لا توجد كلمات لعزفها. اكتب ترنيمة أو افتح واحدة من المكتبة أولاً.");
+                window.uiAlert("لا توجد كلمات لعزفها. اكتب ترنيمة أو افتح واحدة من المكتبة أولاً.");
                 return;
             }
             if (activate) {
@@ -4082,13 +4458,13 @@
 
         function playSetlist(listId) {
             const list = state.setlists.find(l => l.id === listId);
-            if (!list || list.songs.length === 0) { alert("القائمة فارغة!"); return; }
+            if (!list || list.songs.length === 0) { window.uiAlert("القائمة فارغة!"); return; }
 
             // Filter to only songs that actually exist in either library
             const validSongs = list.songs.filter(songId =>
                 state.library.find(s => s.id === songId) || state.baseLibrary.find(s => s.id === songId)
             );
-            if (validSongs.length === 0) { alert("لا توجد ترانيم صالحة في هذه القائمة!"); return; }
+            if (validSongs.length === 0) { window.uiAlert("لا توجد ترانيم صالحة في هذه القائمة!"); return; }
 
             state.activeSetlistSongs = validSongs; state.activeSetlistIndex = 0;
 
@@ -4185,7 +4561,7 @@
             if (!select || !input) return;
             let val = select.value === "custom" ? input.value.trim() : select.value;
 
-            if (!val) { alert("الرجاء كتابة اسم القسم!"); return; }
+            if (!val) { window.uiAlert("الرجاء كتابة اسم القسم!"); return; }
 
             saveToHistory();
             const ta = document.getElementById("lyrics");
@@ -4334,13 +4710,14 @@
             });
 
             render();
-            // Don't autoSave here to avoid spamming Firestore, render is enough.
+            // مسودة محلية + خطوة تراجع (مفيش كتابة على السحابة هنا، فمفيش ضغط على Firestore)
+            window.handleStateChange();
         }
 
         window.processSmartImport = function () {
             const importText = document.getElementById("smartImportText").value;
             if (!importText.trim()) {
-                alert("الرجاء لصق النص أولاً.");
+                window.uiAlert("الرجاء لصق النص أولاً.");
                 return;
             }
 
@@ -4428,9 +4805,67 @@
             }
         };
 
-        window.handleStateChange = function () { saveToHistory(); autoSave(); };
+        // تجميع الكتابة المتتابعة في خطوة تراجع واحدة (بدل خطوة لكل حرف)
+        let _histBurstTimer = null;
+        window.handleStateChange = function () {
+            if (!_histBurstTimer) saveToHistory();          // لو مفيش لقطة "قبل التغيير" اتاخدت
+            clearTimeout(_histBurstTimer);
+            _histBurstTimer = setTimeout(() => { _histBurstTimer = null; }, 700);
+            autoSave();
+        };
+        function captureBurstStart(e) {
+            try {
+                const dv = document.getElementById('dashboardView');
+                if (dv && dv.style.display === 'block') return;
+                if (!(e.target && e.target.closest && e.target.closest('#editorView'))) return;
+                if (_histBurstTimer) return;
+                saveToHistory(); // لقطة قبل أول تغيير في المجموعة
+                _histBurstTimer = setTimeout(() => { _histBurstTimer = null; }, 700);
+            } catch (err) { }
+        }
+        document.addEventListener('beforeinput', captureBurstStart, true);
+        document.addEventListener('pointerdown', captureBurstStart, true);
 
-        function autoSave() { } // Autocloud saving is triggered mostly manual now to save writes
+        // ===== حفظ تلقائي للمسودة على الجهاز (بيحمي من ضياع الشغل لو التاب اتقفل) =====
+        const DRAFT_KEY = 'taraneem_draft';
+        let _draftTimer = null;
+        function saveDraftNow() {
+            try {
+                const d = getCurrentEditorData();
+                if (!(d.lyrics || '').trim() && !(d.title || '').trim()) { localStorage.removeItem(DRAFT_KEY); return; }
+                d.id = state.currentSongId;
+                d.editingMode = state.editingMode;
+                d.account = window.activeAccount || null;
+                d.savedAt = Date.now();
+                try { localStorage.setItem(DRAFT_KEY, JSON.stringify(d)); }
+                catch (quotaErr) { d.logo = null; localStorage.setItem(DRAFT_KEY, JSON.stringify(d)); }
+            } catch (e) { /* التخزين المحلي مش متاح — نتجاهل */ }
+        }
+        function autoSave() { clearTimeout(_draftTimer); _draftTimer = setTimeout(saveDraftNow, 800); }
+        function clearDraft() { clearTimeout(_draftTimer); try { localStorage.removeItem(DRAFT_KEY); } catch (e) { } }
+        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { clearTimeout(_draftTimer); saveDraftNow(); } });
+        window.addEventListener('pagehide', () => { clearTimeout(_draftTimer); saveDraftNow(); });
+
+        window.offerDraftRestore = async function () {
+            try {
+                const raw = localStorage.getItem(DRAFT_KEY);
+                if (!raw) return;
+                const d = JSON.parse(raw);
+                if (!d || !((d.lyrics || '').trim() || (d.title || '').trim())) { clearDraft(); return; }
+                const when = d.savedAt ? new Date(d.savedAt).toLocaleString('ar-EG') : '';
+                const label = (d.title || 'بدون عنوان');
+                if (await window.uiConfirm('لقيت مسودة ترنيمة غير محفوظة ("' + label + '") ' + (when ? '— آخر تعديل ' + when : '') + '\nتحب تسترجعها؟', { okText: 'استرجاع', cancelText: 'تجاهل' })) {
+                    window.showEditor();
+                    window.applyAutosaveData(d);
+                    state.editingMode = (d.editingMode === 'base' && window.isAdmin()) ? 'base' : 'private';
+                    state.history = [];
+                    autoSave();
+                    window.showSaveStatus('تم استرجاع المسودة ✅');
+                } else {
+                    clearDraft();
+                }
+            } catch (e) { clearDraft(); }
+        };
 
         function loadFromLocalStorage() {
             const savedTheme = localStorage.getItem('taraneem_theme');
@@ -4468,10 +4903,10 @@
 
             if (container) {
                 let keyHtml = "";
-                if (orig !== k && k !== "-" && orig) { keyHtml = `<span>المفتاح الحالي: <span style="direction: ltr; display: inline-block; font-weight:800; color:var(--primary-color); font-size:1.1em; margin: 0 4px;">${k}</span> <span style="font-size:0.85em; opacity:0.75; margin-right:8px;">(الأصلي: <span style="direction: ltr; display: inline-block;">${orig}</span>)</span></span>`; }
-                else { keyHtml = `<span>المفتاح: <span style="direction: ltr; display: inline-block; font-weight:bold;">${k}</span></span>`; }
+                if (orig !== k && k !== "-" && orig) { keyHtml = `<span>المفتاح الحالي: <span style="direction: ltr; display: inline-block; font-weight:800; color:var(--primary-color); font-size:1.1em; margin: 0 4px;">${escapeHtml(k)}</span> <span style="font-size:0.85em; opacity:0.75; margin-right:8px;">(الأصلي: <span style="direction: ltr; display: inline-block;">${escapeHtml(orig)}</span>)</span></span>`; }
+                else { keyHtml = `<span>المفتاح: <span style="direction: ltr; display: inline-block; font-weight:bold;">${escapeHtml(k)}</span></span>`; }
 
-                let tempoHtml = bpm ? `<span style="margin-right:20px;"><i data-lucide="timer" style="width:16px;vertical-align:middle;"></i> السرعة: <span style="font-weight:bold;">${bpm} BPM</span></span>` : "";
+                let tempoHtml = bpm ? `<span style="margin-right:20px;"><i data-lucide="timer" style="width:16px;vertical-align:middle;"></i> السرعة: <span style="font-weight:bold;">${escapeHtml(bpm)} BPM</span></span>` : "";
 
                 container.innerHTML = keyHtml + tempoHtml;
                 if (window.lucide) window.lucide.createIcons();
@@ -4499,11 +4934,12 @@
             }
 
             let headerHtml = `<div class="song-header" style="position: relative; margin-bottom: 0px;">
-            ${state.logoDataUrl ? `<img src="${state.logoDataUrl}" class="logo-display" style="position: absolute; top: 0; right: 0;">` : ''}
-            <div class="song-title">${titleVal}</div><div class="song-meta" id="previewMeta"></div></div>`;
+            ${window.safeImgSrc(state.logoDataUrl) ? `<img src="${window.safeImgSrc(state.logoDataUrl)}" class="logo-display" style="position: absolute; top: 0; right: 0;">` : ''}
+            <div class="song-title">${escapeHtml(titleVal)}</div><div class="song-meta" id="previewMeta"></div></div>`;
 
-            let lyricsHtml = '<div class="lyrics-wrapper">';
             const lines = text.split("\n");
+            if (window.notesBegin) window.notesBegin(lines);
+            let lyricsHtml = (window.notesToolsHtml ? window.notesToolsHtml() : '') + '<div class="lyrics-wrapper' + (window.notesHasAny && window.notesHasAny() ? ' has-notes' : '') + '">' + (window.notesTopHtml ? window.notesTopHtml() : '');
 
             let sections = []; let currentSection = null;
             lines.forEach((line, i) => {
@@ -4522,12 +4958,12 @@
                     const sec = sections.find(s => s.start === i);
                     let copyIcon = "";
                     if (sec) { copyIcon = `<i data-lucide="copy" class="copy-section-btn hide-on-export" onclick="copySection(${sec.start}, ${sec.end})" title="نسخ هذا القسم ولصقه في مكان آخر"></i>`; }
-                    lyricsHtml += `<div class="section-header">${trimmed.replace("#", "")} ${copyIcon}</div>`;
+                    lyricsHtml += `<div class="section-header${window.notesHasLine && window.notesHasLine(lineId) ? ' has-note' : ''}" data-line-id="${escapeHtml(lineId)}">${escapeHtml(trimmed.replace("#", ""))} ${copyIcon}</div>` + (window.notesAfterLine ? window.notesAfterLine(lineId) : '');
                 } else {
-                    lyricsHtml += `<div class="line" data-line-id="${lineId}" onpointerdown="handleLineClick(event, this)">${trimmed || '&nbsp;'}</div>`;
+                    lyricsHtml += `<div class="line${window.notesHasLine && window.notesHasLine(lineId) ? ' has-note' : ''}" data-line-id="${escapeHtml(lineId)}" onpointerdown="handleLineClick(event, this)">${trimmed ? escapeHtml(trimmed) : '&nbsp;'}</div>` + (window.notesAfterLine ? window.notesAfterLine(lineId) : '');
                 }
             });
-            lyricsHtml += '</div>';
+            lyricsHtml += (window.notesEndHtml ? window.notesEndHtml() : '') + '</div>';
             previewContainer.innerHTML = headerHtml + lyricsHtml;
 
             window.updatePreviewKey(); applyChords();
@@ -4594,7 +5030,7 @@
         function handleLineClick(e, el) {
             if (document.body.classList.contains('performance-mode') || !state.isEditMode) return;
             if (e.target.classList.contains('chord') || e.target.closest('.copy-section-btn')) return;
-            if (!state.selectedChord) { alert("الرجاء اختيار كورد من القائمة الجانبية أولاً، ثم الضغط على الكلمة!"); return; }
+            if (!state.selectedChord) { window.uiAlert("الرجاء اختيار كورد من القائمة الجانبية أولاً، ثم الضغط على الكلمة!"); return; }
             saveToHistory();
             const lineId = el.dataset.lineId; const rect = el.getBoundingClientRect();
             const fontSize = parseFloat(window.getComputedStyle(el).fontSize) || 24;
@@ -4985,6 +5421,7 @@
 
             const emptyState = clone.querySelector('#emptyStateMsg');
             if (emptyState) emptyState.remove();
+            if (window.prepareNotesForPdf) window.prepareNotesForPdf(clone);
 
             // تطبيق التنسيقات على الحاوية فقط دون المساس بالأسطر والكلمات
             clone.style.cssText = `
@@ -5060,7 +5497,7 @@
 
         window.openPdfPreview = function () {
             if (typeof html2pdf === 'undefined') {
-                alert("تعذر تحميل مكتبة PDF. يرجى التأكد من اتصالك بالإنترنت.");
+                window.uiAlert("تعذر تحميل مكتبة PDF. يرجى التأكد من اتصالك بالإنترنت.");
                 return;
             }
             window.ensurePdfPreviewControls();
@@ -5086,8 +5523,9 @@
             if (!file) return;
 
             const reader = new FileReader();
-            reader.onload = function (e) {
-                state.logoDataUrl = e.target.result;
+            reader.onload = async function (e) {
+                // تصغير الشعار قبل التخزين عشان مايكبّرش المكتبة في السحابة
+                state.logoDataUrl = await window.shrinkImageDataUrl(e.target.result, 600);
                 const logoName = document.getElementById("logoName");
                 if (logoName) logoName.innerText = `تم رفع الشعار: ${file.name}`;
                 event.target.value = ''; // Reset input to allow same file re-upload
@@ -5110,7 +5548,7 @@
             const song = state.library.find(s => s.id === songId) || state.baseLibrary.find(s => s.id === songId);
             if (!song) return;
             if (typeof html2pdf === 'undefined') {
-                alert("تعذر تحميل مكتبة PDF. يرجى التأكد من اتصالك بالإنترنت.");
+                window.uiAlert("تعذر تحميل مكتبة PDF. يرجى التأكد من اتصالك بالإنترنت.");
                 return;
             }
             if (window.closeLibraryModal) window.closeLibraryModal();
@@ -5125,7 +5563,7 @@
             const modalInfoArea = document.getElementById("pdfPreviewContainer");
             const pagesWrap = document.getElementById('pdfPreviewPagesWrap');
             if (!modalInfoArea || !pagesWrap || !modalInfoArea.firstChild) {
-                alert("لا يوجد محتوى للتصدير.");
+                window.uiAlert("لا يوجد محتوى للتصدير.");
                 return;
             }
 
@@ -5194,7 +5632,7 @@
                 closePdfPreviewModal();
             } catch (err) {
                 console.error("PDF generation error: ", err);
-                alert("حدث خطأ أثناء التصدير: " + err.message);
+                window.uiAlert("حدث خطأ أثناء التصدير: " + err.message);
             } finally {
                 // إعادة حالة الـ Zoom كما كانت للمستخدم
                 pagesWrap.style.transform = originalTransform;
@@ -5205,28 +5643,55 @@
             }
         };
 
-        function saveToHistory() { const snapshot = JSON.stringify(getCurrentEditorData()); state.history.push(snapshot); if (state.history.length > 50) state.history.shift(); }
+        // لقطة خفيفة: الشعار بيتحفظ كمرجع (مش نسخة) فمفيش تضخم في الذاكرة
+        function snapshotEditor() {
+            const d = getCurrentEditorData();
+            const logo = d.logo || null;
+            d.logo = null;
+            return { json: JSON.stringify(d), logo: logo };
+        }
+        function sameSnap(a, b) { return !!a && !!b && a.json === b.json && a.logo === b.logo; }
+        function saveToHistory() {
+            const snap = snapshotEditor();
+            if (sameSnap(state.history[state.history.length - 1], snap)) return;
+            state.history.push(snap);
+            if (state.history.length > 50) state.history.shift();
+        }
 
         function undo() {
+            const cur = snapshotEditor();
+            // نتخطى اللقطات المطابقة للحالة الحالية عشان أول "تراجع" يعمل حاجة فعلاً
+            while (state.history.length && sameSnap(state.history[state.history.length - 1], cur)) state.history.pop();
             if (state.history.length === 0) { window.showSaveStatus("لا يوجد إجراء للتراجع عنه"); return; }
             const prev = state.history.pop();
-            window.applyAutosaveData(JSON.parse(prev));
+            const data = JSON.parse(prev.json);
+            data.logo = prev.logo;
+            const keepId = state.currentSongId, keepMode = state.editingMode;
+            window.applyAutosaveData(data);
+            state.currentSongId = keepId; state.editingMode = keepMode;
+            autoSave();
             window.showSaveStatus("تم التراجع بنجاح");
         }
 
-        function clearInputs(force = false) {
-            if (force || confirm("هل أنت متأكد من تفريغ الخانات للبدء من جديد؟")) {
+        function clearInputs(force = false, announce = false) {
+            if (!force) {
+                window.uiConfirm("هل أنت متأكد من تفريغ الخانات للبدء من جديد؟", { okText: 'نعم، امسح', danger: true })
+                    .then(ok => { if (ok) clearInputs(true, true); });
+                return;
+            }
+            {
                 window.showEditor();
                 saveToHistory();
                 state.currentSongId = null; state.editingMode = 'private'; state.originalKey = "";
                 if (document.getElementById("title")) document.getElementById("title").value = "";
                 if (document.getElementById("key")) document.getElementById("key").value = "";
                 if (document.getElementById("tempo")) document.getElementById("tempo").value = "";
+                if (document.getElementById("tags")) document.getElementById("tags").value = "";
                 if (document.getElementById("lyrics")) document.getElementById("lyrics").value = "";
-                state.lastLines = []; state.lineIds = []; state.chordMap = {}; state.logoDataUrl = null;
+                state.lastLines = []; state.lineIds = []; state.chordMap = {}; state.logoDataUrl = null; state.publicNotes = [];
                 const logoName = document.getElementById("logoName"); if (logoName) logoName.innerText = "";
                 render(); autoSave();
-                if (!force) window.showSaveStatus("تم مسح الحقول وبدء ترنيمة جديدة");
+                if (announce) window.showSaveStatus("تم مسح الحقول وبدء ترنيمة جديدة");
             }
         }
 
@@ -5235,10 +5700,10 @@
             console.log("shareSetlist Triggered for list:", listId);
             if (!window.activeAccount || !window.db) {
                 console.warn('Share aborted: No active account or DB not connected.', { activeAccount: window.activeAccount, db: !!window.db });
-                return alert('يجب تسجيل الدخول لاستخدام ميزة المشاركة الذكية.');
+                return window.uiAlert('يجب تسجيل الدخول لاستخدام ميزة المشاركة الذكية.');
             }
             const list = state.setlists.find(l => l.id === listId);
-            if (!list || list.songs.length === 0) return alert('لا يمكن مشاركة قائمة فارغة.');
+            if (!list || list.songs.length === 0) return window.uiAlert('لا يمكن مشاركة قائمة فارغة.');
 
             if (window.showSaveStatus) window.showSaveStatus("جاري تحضير الرابط...");
 
@@ -5250,17 +5715,26 @@
                 if (baseSong) {
                     payloadSongs.push({ type: 'base', id: songId });
                 } else if (privSong) {
-                    payloadSongs.push({ type: 'private', data: privSong });
+                    payloadSongs.push({ type: 'private', data: JSON.parse(JSON.stringify(privSong)) });
                 }
             }
 
+            await window.compactLogos(payloadSongs.filter(x => x.type === 'private').map(x => x.data));
             const shareData = {
                 name: list.name,
                 author: window.activeAccount,
                 songs: payloadSongs
             };
+            if (window.payloadBytes(JSON.stringify(shareData)) > 1000000) {
+                window.showSaveStatus("");
+                return window.uiAlert('القائمة كبيرة جداً للمشاركة برابط (أكتر من 1MB). جرّب تشيل الشعارات الكبيرة أو تقسّم القائمة.');
+            }
 
-            const shareId = window.generateId().substring(0, 8);
+            const shareId = (() => {
+                const a = new Uint8Array(10);
+                (window.crypto || window.msCrypto).getRandomValues(a);
+                return Array.from(a, b => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('');
+            })();
             // Firebase paths MUST have an even number of segments to target a document
             // 6 segments compliant with security rules: artifacts/appId/public/data/taraneem_shared/shareId
             const docRef = window.firebaseDoc(window.db, 'artifacts', window.appId, 'public', 'data', 'taraneem_shared', shareId);
@@ -5278,30 +5752,20 @@
                     shareUrl = window.location.origin + window.location.pathname + '?share=' + shareId;
                 }
 
-                if (navigator.clipboard && navigator.clipboard.writeText) {
-                    navigator.clipboard.writeText(shareUrl).then(() => {
-                        alert(`تم نسخ رابط المشاركة بنجاح! 📋\nيمكنك إرساله لأي شخص الآن:\n${shareUrl}`);
-                        if (window.showSaveStatus) window.showSaveStatus("");
-                    }).catch(e => {
-                        prompt("تعذر النسخ التلقائي. انسخ الرابط يدوياً:", shareUrl);
-                        if (window.showSaveStatus) window.showSaveStatus("");
-                    });
-                } else {
-                    // Fallback for file:// or non-secure contexts
-                    prompt("انسخ الرابط التالي لمشاركته (النسخ التلقائي غير مدعوم محلياً):", shareUrl);
-                    if (window.showSaveStatus) window.showSaveStatus("");
-                }
+                window.showSaveStatus("");
+                window.showShareDialog(shareUrl, list.name);
 
             } catch (error) {
                 console.error("Share error:", error);
-                alert("حدث خطأ أثناء رفع القائمة للسحابة.");
+                window.uiAlert("حدث خطأ أثناء رفع القائمة للسحابة.");
                 if (window.showSaveStatus) window.showSaveStatus("");
             }
         };
 
         window.checkSharedUrl = function () {
             const urlParams = new URLSearchParams(window.location.search);
-            const shareId = urlParams.get('share');
+            let shareId = urlParams.get('share');
+            if (shareId && !/^[A-Za-z0-9_-]{4,40}$/.test(shareId)) shareId = null; // حماية: معرّف غير صالح
             if (shareId) {
                 // Wait if auto-login is in progress
                 if (!window.activeAccount && localStorage.getItem('taraneem_username')) {
@@ -5376,8 +5840,8 @@
                 let baseCount = data.songs.filter(s => s.type === 'base').length;
 
                 msgEl.innerHTML = `
-                    يرسل إليك صديقك <b>${data.author}</b> قائمة الخدمة:<br>
-                    <strong style="color:var(--primary-color); font-size: 1.1rem; display:block; margin: 10px 0;">${data.name}</strong>
+                    يرسل إليك صديقك <b>${escapeHtml(data.author)}</b> قائمة الخدمة:<br>
+                    <strong style="color:var(--primary-color); font-size: 1.1rem; display:block; margin: 10px 0;">${escapeHtml(data.name)}</strong>
                     تحتوي على: <br>
                     - ${privCount} ترانيم خاصة (سيتم إضافتها لمكتبتك مع الكوردات والتنسيق)<br>
                     - ${baseCount} ترانيم عادية (من المكتبة الأساسية)<br><br>
@@ -5474,13 +5938,17 @@
                 }
             });
             window.showDashboard();
+            setTimeout(() => { if (window.offerDraftRestore) window.offerDraftRestore(); }, 1200);
         });
 
         // Register Service Worker for PWA (skip on file:// — no sw.js beside this HTML copy)
         if ('serviceWorker' in navigator && location.protocol !== 'file:') {
             window.addEventListener('load', () => {
                 navigator.serviceWorker.register('sw.js').then(registration => {
+                    if (!registration) return;
                     console.log('ServiceWorker registration successful with scope: ', registration.scope);
+                    // فحص التحديثات كل ساعة والتطبيق مفتوح
+                    setInterval(() => { try { registration.update(); } catch (e) { } }, 60 * 60 * 1000);
                 }, err => {
                     console.log('ServiceWorker registration failed: ', err);
                 });
@@ -5515,6 +5983,965 @@
             window.updateOfflineIndicator();
         });
     </script>
+    <script>
+/* ===========================================================
+   Taraneem Pro — features pack (2026-12-02)
+   1 شاشة صاحية | 2 تثبيت التطبيق | 3 مشاركة + QR | 4 تراجع بعد الحذف
+   5 نوافذ داخل التطبيق | 6 تصنيفات/مفضلة/ترتيب | 7 PDF للقائمة
+   8 استيراد ملف txt/ChordPro | 9 إشعار الاقتراحات | 10 سجل الأخطاء
+   =========================================================== */
+(function () {
+    'use strict';
+    const APP_VERSION = '2026-12-02';
+    const $ = (id) => document.getElementById(id);
+    const dataPath = (col, id) => ['artifacts', window.appId, 'public', 'data', col, id];
+
+    /* ---------- CSS ---------- */
+    const css = document.createElement('style');
+    css.id = 'taraneem-features-css';
+    css.textContent = `
+    .ui-dialog-overlay{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:100000;display:flex;align-items:center;justify-content:center;padding:16px;direction:rtl}
+    .ui-dialog{background:var(--bg-color);color:var(--text-color);border-radius:var(--radius-lg,20px);padding:22px;width:100%;max-width:440px;max-height:90vh;overflow:auto;box-shadow:0 20px 60px rgba(0,0,0,.45);font-family:var(--font-en,'Cairo',sans-serif)}
+    .ui-dialog h3{margin:0 0 12px;font-size:1.2rem}
+    .ui-dialog-body{line-height:1.8;white-space:pre-line;word-break:break-word}
+    .ui-dialog-actions{display:flex;gap:10px;justify-content:flex-end;margin-top:18px;flex-wrap:wrap}
+    .ui-btn{border:none;border-radius:12px;padding:10px 20px;cursor:pointer;font-family:inherit;font-size:.95rem;font-weight:700}
+    .ui-btn-primary{background:var(--primary-color);color:#fff}
+    .ui-btn-danger{background:#ff4757;color:#fff}
+    .ui-btn-ghost{background:var(--surface-color);color:var(--text-color)}
+    .ui-toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#2d3436;color:#fff;border-radius:14px;padding:12px 16px;display:flex;gap:14px;align-items:center;z-index:99999;box-shadow:0 8px 30px rgba(0,0,0,.35);max-width:92vw;direction:rtl;font-family:inherit}
+    .ui-toast button{background:transparent;border:1px solid rgba(255,255,255,.5);color:#ffeaa7;border-radius:10px;padding:6px 14px;cursor:pointer;font-weight:700;font-family:inherit}
+    .install-banner{position:fixed;right:12px;left:12px;bottom:12px;background:var(--surface-color);color:var(--text-color);border:1px solid rgba(108,92,231,.35);border-radius:16px;padding:12px 14px;display:flex;gap:10px;align-items:center;z-index:9990;box-shadow:0 8px 30px rgba(0,0,0,.25);direction:rtl;max-width:560px;margin:0 auto;font-family:inherit}
+    .install-banner span{flex:1;font-size:.92rem;line-height:1.5}
+    .tag-bar{display:flex;gap:6px;flex-wrap:wrap}
+    .tag-chip{border:1px solid rgba(108,92,231,.35);background:var(--surface-color);color:var(--text-color);border-radius:50px;padding:4px 12px;font-size:.82rem;cursor:pointer;font-family:inherit}
+    .tag-chip.active{background:var(--primary-color);color:#fff;border-color:var(--primary-color)}
+    .song-tags{display:block;font-size:.78rem;opacity:.75;margin-top:2px}
+    .sort-select{padding:8px 12px;border-radius:12px;border:1px solid rgba(0,0,0,.1);background:var(--surface-color);color:var(--text-color);font-family:inherit;width:auto}
+    .fav-btn.active svg{fill:#f1c40f;color:#f1c40f}
+    .ui-share-url{width:100%;direction:ltr;text-align:left;margin:10px 0;font-size:.85rem}
+    .ui-share-row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+    .ui-share-qr{display:flex;justify-content:center;margin-top:8px}
+    .ui-share-qr svg{width:180px;height:180px;background:#fff;border-radius:10px;padding:6px}
+    .err-row{border-bottom:1px dashed rgba(0,0,0,.15);padding:8px 0;font-size:.85rem;text-align:right;white-space:normal}
+    .err-row pre{white-space:pre-wrap;direction:ltr;text-align:left;font-size:.75rem;margin:4px 0 0;max-height:120px;overflow:auto}
+    body.performance-mode .install-banner,body.performance-mode .ui-toast{display:none!important}
+    `;
+    document.head.appendChild(css);
+
+    /* ---------- 5) نوافذ داخل التطبيق ---------- */
+    let modalChain = Promise.resolve();
+    function showModal(opts) {
+        return new Promise((resolve) => {
+            const prevFocus = document.activeElement;
+            const overlay = document.createElement('div');
+            overlay.className = 'ui-dialog-overlay';
+            overlay.setAttribute('role', 'dialog');
+            overlay.setAttribute('aria-modal', 'true');
+            const box = document.createElement('div');
+            box.className = 'ui-dialog';
+            if (opts.title) { const h = document.createElement('h3'); h.textContent = opts.title; box.appendChild(h); }
+            const body = document.createElement('div');
+            body.className = 'ui-dialog-body';
+            if (opts.content instanceof Node) body.appendChild(opts.content);
+            else body.textContent = String(opts.content == null ? '' : opts.content);
+            box.appendChild(body);
+            const actions = document.createElement('div');
+            actions.className = 'ui-dialog-actions';
+            let closed = false;
+            let primaryBtn = null;
+            function onKey(e) {
+                if (e.key === 'Escape') { e.stopPropagation(); close(opts.dismissValue); }
+                else if (e.key === 'Enter' && primaryBtn && !(e.target && /^(TEXTAREA|BUTTON|INPUT|A)$/.test(e.target.tagName))) { e.preventDefault(); primaryBtn.click(); }
+            }
+            function close(val) {
+                if (closed) return;
+                closed = true;
+                document.removeEventListener('keydown', onKey, true);
+                overlay.remove();
+                try { if (prevFocus && prevFocus.focus) prevFocus.focus(); } catch (e) { }
+                resolve(val);
+            }
+            (opts.actions || []).forEach((a) => {
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'ui-btn ui-btn-' + (a.kind || 'ghost');
+                b.textContent = a.label;
+                b.addEventListener('click', () => close(a.value));
+                actions.appendChild(b);
+                if (!primaryBtn && (a.kind === 'primary' || a.kind === 'danger')) primaryBtn = b;
+            });
+            box.appendChild(actions);
+            overlay.appendChild(box);
+            overlay.addEventListener('mousedown', (e) => { if (e.target === overlay && opts.dismissible !== false) close(opts.dismissValue); });
+            document.addEventListener('keydown', onKey, true);
+            document.body.appendChild(overlay);
+            try { (primaryBtn || actions.firstChild || box).focus(); } catch (e) { }
+        });
+    }
+    window.uiModal = function (opts) {
+        const p = modalChain.then(() => showModal(opts));
+        modalChain = p.catch(() => { });
+        return p;
+    };
+    window.uiAlert = function (msg, title) {
+        return window.uiModal({ title: title || '', content: msg, dismissValue: true, actions: [{ label: 'حسناً', kind: 'primary', value: true }] });
+    };
+    window.uiConfirm = function (msg, o) {
+        o = o || {};
+        return window.uiModal({
+            title: o.title || '', content: msg, dismissValue: false,
+            actions: [
+                { label: o.cancelText || 'إلغاء', kind: 'ghost', value: false },
+                { label: o.okText || 'تأكيد', kind: o.danger ? 'danger' : 'primary', value: true }
+            ]
+        });
+    };
+
+    /* ---------- 4) toast مع تراجع ---------- */
+    let undoEl = null, undoTimer = null;
+    window.showUndoToast = function (msg, onUndo, ms) {
+        if (undoEl) { undoEl.remove(); clearTimeout(undoTimer); undoEl = null; }
+        const el = document.createElement('div');
+        el.className = 'ui-toast';
+        el.setAttribute('role', 'status');
+        const t = document.createElement('span');
+        t.textContent = msg;
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = 'تراجع';
+        b.addEventListener('click', () => {
+            clearTimeout(undoTimer); el.remove(); undoEl = null;
+            try { onUndo && onUndo(); } catch (e) { console.error(e); }
+        });
+        el.appendChild(t); el.appendChild(b);
+        document.body.appendChild(el);
+        undoEl = el;
+        undoTimer = setTimeout(() => { el.remove(); if (undoEl === el) undoEl = null; }, ms || 7000);
+        return el;
+    };
+
+    /* ---------- 1) شاشة صاحية في وضع العزف ---------- */
+    let wakeLock = null;
+    async function acquireWake() {
+        try {
+            if (!('wakeLock' in navigator) || wakeLock) return;
+            wakeLock = await navigator.wakeLock.request('screen');
+            wakeLock.addEventListener('release', () => { wakeLock = null; });
+        } catch (e) { wakeLock = null; }
+    }
+    function releaseWake() { try { if (wakeLock) wakeLock.release(); } catch (e) { } wakeLock = null; }
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && document.body.classList.contains('performance-mode')) acquireWake();
+    });
+    if (typeof window.togglePerformanceMode === 'function') {
+        const origToggle = window.togglePerformanceMode;
+        window.togglePerformanceMode = function (activate) {
+            const r = origToggle.apply(this, arguments);
+            try {
+                if (activate && document.body.classList.contains('performance-mode')) acquireWake();
+                else if (!activate) releaseWake();
+            } catch (e) { }
+            return r;
+        };
+    }
+
+    /* ---------- 2) تثبيت التطبيق ---------- */
+    let deferredInstall = null;
+    const isStandalone = () => (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+    const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const installDismissed = () => { try { return Date.now() - (+localStorage.getItem('taraneem_install_dismissed') || 0) < 14 * 86400000; } catch (e) { return false; } };
+    function hideInstall() { const b = $('installBanner'); if (b) b.remove(); }
+    function showInstallBanner() {
+        if (isStandalone() || installDismissed() || $('installBanner')) return;
+        if (!deferredInstall && !isIOS()) return;
+        const bar = document.createElement('div');
+        bar.id = 'installBanner';
+        bar.className = 'install-banner';
+        const txt = document.createElement('span');
+        txt.textContent = 'ثبّت التطبيق على جهازك: يفتح أسرع ويشتغل حتى من غير إنترنت 📲';
+        const go = document.createElement('button');
+        go.className = 'ui-btn ui-btn-primary';
+        go.textContent = deferredInstall ? 'تثبيت' : 'إزاي؟';
+        go.addEventListener('click', async () => {
+            if (deferredInstall) {
+                try { deferredInstall.prompt(); await deferredInstall.userChoice; } catch (e) { }
+                deferredInstall = null; hideInstall();
+            } else {
+                window.uiAlert('1) اضغط زر المشاركة (المربع اللي فيه سهم لفوق) في Safari.\n2) اختار «إضافة إلى الشاشة الرئيسية».\n3) اضغط «إضافة».', 'تثبيت على iPhone / iPad');
+            }
+        });
+        const later = document.createElement('button');
+        later.className = 'ui-btn ui-btn-ghost';
+        later.textContent = 'لاحقاً';
+        later.addEventListener('click', () => { try { localStorage.setItem('taraneem_install_dismissed', String(Date.now())); } catch (e) { } hideInstall(); });
+        bar.appendChild(txt); bar.appendChild(go); bar.appendChild(later);
+        document.body.appendChild(bar);
+    }
+    window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredInstall = e; setTimeout(showInstallBanner, 6000); });
+    window.addEventListener('appinstalled', () => { deferredInstall = null; hideInstall(); });
+    if (isIOS() && !isStandalone()) setTimeout(showInstallBanner, 8000);
+
+    /* ---------- 3) مشاركة + QR ---------- */
+    window.showShareDialog = function (url, name) {
+        const wrap = document.createElement('div');
+        const intro = document.createElement('div');
+        intro.textContent = 'الرابط جاهز! ابعته لأي حد عشان يستورد قائمة «' + (name || '') + '»:';
+        wrap.appendChild(intro);
+        const input = document.createElement('input');
+        input.className = 'ui-share-url';
+        input.readOnly = true;
+        input.value = url;
+        input.addEventListener('focus', () => input.select());
+        wrap.appendChild(input);
+        const row = document.createElement('div');
+        row.className = 'ui-share-row';
+        const mk = (label, kind, fn) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'ui-btn ui-btn-' + kind; b.textContent = label; b.addEventListener('click', fn); row.appendChild(b); return b; };
+        const text = 'قائمة الخدمة: ' + (name || '') + '\n' + url;
+        const copyBtn = mk('نسخ الرابط', 'primary', async () => {
+            let ok = false;
+            try { await navigator.clipboard.writeText(url); ok = true; } catch (e) { }
+            if (!ok) { try { input.select(); ok = document.execCommand('copy'); } catch (e) { } }
+            copyBtn.textContent = ok ? 'تم النسخ ✓' : 'انسخه يدوياً';
+        });
+        if (navigator.share) {
+            mk('مشاركة…', 'ghost', () => { navigator.share({ title: name || 'قائمة خدمة', text: 'قائمة الخدمة: ' + (name || ''), url }).catch(() => { }); });
+        }
+        const wa = document.createElement('a');
+        wa.className = 'ui-btn ui-btn-ghost';
+        wa.style.textDecoration = 'none';
+        wa.href = 'https://wa.me/?text=' + encodeURIComponent(text);
+        wa.target = '_blank';
+        wa.rel = 'noopener noreferrer';
+        wa.textContent = 'واتساب';
+        row.appendChild(wa);
+        wrap.appendChild(row);
+        if (typeof window.qrcode === 'function') {
+            try {
+                const qr = window.qrcode(0, 'M');
+                qr.addData(url);
+                qr.make();
+                const box = document.createElement('div');
+                box.className = 'ui-share-qr';
+                box.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+                wrap.appendChild(box);
+            } catch (e) { /* بدون QR */ }
+        }
+        return window.uiModal({ title: 'مشاركة القائمة', content: wrap, dismissValue: true, actions: [{ label: 'تم', kind: 'primary', value: true }] });
+    };
+
+    /* ---------- 10) سجل الأخطاء ---------- */
+    (function () {
+        const seen = new Set();
+        let sent = 0;
+        const hash = (str) => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h * 33) ^ str.charCodeAt(i)) | 0; return (h >>> 0).toString(36); };
+        function report(kind, message, stack) {
+            try {
+                if (sent >= 5 || !window.db || navigator.onLine === false || !window.firebaseSetDoc) return;
+                message = String(message || '');
+                if (!message || /ResizeObserver|^Script error|Non-Error promise rejection/i.test(message)) return;
+                stack = String(stack || '');
+                const key = hash(kind + '|' + message + '|' + (stack.split('\n')[1] || ''));
+                if (seen.has(key)) return;
+                seen.add(key); sent++;
+                const ref = window.firebaseDoc(window.db, ...dataPath('taraneem_errors', key));
+                window.firebaseSetDoc(ref, {
+                    kind, message: message.slice(0, 300), stack: stack.slice(0, 900),
+                    user: window.activeAccount || 'guest', ua: String(navigator.userAgent || '').slice(0, 200),
+                    page: location.pathname.slice(0, 80), ts: Date.now(), ver: APP_VERSION
+                }).catch(() => { });
+            } catch (e) { /* لا نكسر التطبيق بسبب التسجيل */ }
+        }
+        window.addEventListener('error', (e) => report('error', e.message, e.error && e.error.stack));
+        window.addEventListener('unhandledrejection', (e) => report('promise', (e.reason && e.reason.message) || String(e.reason), e.reason && e.reason.stack));
+        window.__reportError = report;
+    })();
+
+    window.showErrorLog = async function () {
+        if (!window.isAdmin || !window.isAdmin() || !window.db) return;
+        const col = window.firebaseCollection(window.db, 'artifacts', window.appId, 'public', 'data', 'taraneem_errors');
+        let snap = null;
+        try { snap = await window.withTimeout(window.firebaseGetDocs(col), 10000, null); }
+        catch (e) { return window.uiAlert('تعذّر قراءة سجل الأخطاء: ' + (e.code || e.message || '')); }
+        if (!snap) return window.uiAlert('انتهت مهلة الاتصال، حاول تاني.');
+        const rows = [];
+        snap.forEach((d) => rows.push(Object.assign({ _id: d.id }, d.data())));
+        rows.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+        const wrap = document.createElement('div');
+        if (!rows.length) wrap.textContent = 'مفيش أخطاء مسجّلة 🎉';
+        rows.slice(0, 30).forEach((r) => {
+            const d = document.createElement('div');
+            d.className = 'err-row';
+            const head = document.createElement('div');
+            head.textContent = new Date(r.ts || 0).toLocaleString('ar-EG') + ' — ' + (r.user || '?') + ' — v' + (r.ver || '?');
+            const msg = document.createElement('b');
+            msg.textContent = r.message || '';
+            const pre = document.createElement('pre');
+            pre.textContent = (r.stack || '') + '\n' + (r.ua || '');
+            d.appendChild(head); d.appendChild(msg); d.appendChild(pre);
+            wrap.appendChild(d);
+        });
+        const choice = await window.uiModal({
+            title: 'سجل الأخطاء (' + rows.length + ')', content: wrap, dismissValue: 'close',
+            actions: rows.length
+                ? [{ label: 'مسح السجل', kind: 'danger', value: 'clear' }, { label: 'إغلاق', kind: 'primary', value: 'close' }]
+                : [{ label: 'إغلاق', kind: 'primary', value: 'close' }]
+        });
+        if (choice === 'clear' && await window.uiConfirm('مسح كل الأخطاء المسجّلة؟', { okText: 'نعم، امسح', danger: true })) {
+            await Promise.all(rows.map((r) => window.firebaseDeleteDoc(window.firebaseDoc(window.db, ...dataPath('taraneem_errors', r._id))).catch(() => { })));
+            window.showSaveStatus('تم مسح السجل ✔️');
+        }
+    };
+
+    /* ---------- 6) تصنيفات / مفضلة / ترتيب ---------- */
+    window._tagFilter = { lib: '', base: '' };
+    let sortMode = 'alpha';
+    try { sortMode = localStorage.getItem('taraneem_sort') || 'alpha'; } catch (e) { }
+    window.songTags = function (song) {
+        return String((song && song.tags) || '').split(/[,،;؛\n]+/).map((t) => t.trim()).filter(Boolean);
+    };
+    window.tagsLineHtml = function (song) {
+        const tags = window.songTags(song);
+        return tags.length ? '<span class="song-tags">' + tags.map((t) => '#' + window.escapeHtml(t)).join(' ') + '</span>' : '';
+    };
+    window.sortSongs = function (arr) {
+        return arr.sort((a, b) => {
+            if (sortMode === 'fav') { const d = (b.fav ? 1 : 0) - (a.fav ? 1 : 0); if (d) return d; }
+            if (sortMode === 'recent') { const d = (b.timestamp || 0) - (a.timestamp || 0); if (d) return d; }
+            return String(a.title || '').localeCompare(String(b.title || ''), 'ar');
+        });
+    };
+    window.setLibrarySort = function (v) {
+        sortMode = v;
+        try { localStorage.setItem('taraneem_sort', v); } catch (e) { }
+        document.querySelectorAll('.sort-select').forEach((s) => { if (s.querySelector('option[value="' + v + '"]')) s.value = v; });
+        if (window.renderLibraryList) window.renderLibraryList();
+        if (window.renderBaseLibrary) window.renderBaseLibrary();
+    };
+    window.songMatchesTag = function (which, song) {
+        const f = window._tagFilter[which];
+        return !f || window.songTags(song).includes(f);
+    };
+    window.renderTagBar = function (barId, songs, which) {
+        const bar = $(barId);
+        if (!bar) return;
+        const counts = new Map();
+        songs.forEach((s) => window.songTags(s).forEach((t) => counts.set(t, (counts.get(t) || 0) + 1)));
+        if (window._tagFilter[which] && !counts.has(window._tagFilter[which])) window._tagFilter[which] = '';
+        bar.innerHTML = '';
+        if (!counts.size) return;
+        const mk = (label, tag) => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'tag-chip' + (window._tagFilter[which] === tag ? ' active' : '');
+            b.textContent = label;
+            b.addEventListener('click', () => {
+                window._tagFilter[which] = (tag && window._tagFilter[which] === tag) ? '' : tag;
+                if (which === 'lib') window.renderLibraryList(); else window.renderBaseLibrary();
+            });
+            bar.appendChild(b);
+        };
+        mk('الكل', '');
+        Array.from(counts.keys()).sort((a, b) => a.localeCompare(b, 'ar')).forEach((t) => mk(t + ' (' + counts.get(t) + ')', t));
+    };
+    window.toggleFavorite = function (id) {
+        const s = window.state.library.find((x) => x.id === id);
+        if (!s) return;
+        s.fav = !s.fav;
+        s.timestamp = Date.now();
+        if (window.renderLibraryList) window.renderLibraryList();
+        if (window.syncCloudData) window.syncCloudData();
+    };
+    document.addEventListener('DOMContentLoaded', () => {
+        document.querySelectorAll('.sort-select').forEach((s) => { if (s.querySelector('option[value="' + sortMode + '"]')) s.value = sortMode; });
+    });
+
+    /* ---------- 7) PDF لقائمة كاملة ---------- */
+    window.downloadSetlistPDF = async function (listId) {
+        const st = window.state;
+        const list = st.setlists.find((l) => l.id === listId);
+        if (!list || !list.songs.length) return window.uiAlert('القائمة فارغة!');
+        if (typeof html2canvas === 'undefined' || !window.jspdf) return window.uiAlert('تعذر تحميل مكتبة PDF. يرجى التأكد من اتصالك بالإنترنت.');
+        const songs = list.songs.map((id) => st.library.find((s) => s.id === id) || st.baseLibrary.find((s) => s.id === id)).filter(Boolean);
+        if (!songs.length) return window.uiAlert('لا توجد ترانيم صالحة في هذه القائمة!');
+        if (window.closeLibraryModal) window.closeLibraryModal();
+        window.showEditor();
+        const savedData = window.getCurrentEditorData();
+        const savedId = st.currentSongId, savedMode = st.editingMode;
+        const origSty = window.getPdfStyleValues;
+        // نستخدم قيم الترنيمة نفسها (مش قيم نافذة معاينة PDF القديمة)
+        window.getPdfStyleValues = function () {
+            const g = (id, d) => (document.getElementById(id) && document.getElementById(id).value) || d;
+            return { hfs: g('headerFontSizeRange', '36'), fs: g('fontSizeRange', '24'), cs: g('chordSizeRange', '16'), ls: g('lineSpacingRange', '1.6'), logoSz: g('logoSizeRange', '180'), title: (g('title', '') || '').trim() || 'بدون عنوان' };
+        };
+        try {
+            const { jsPDF } = window.jspdf;
+            const pdf = new jsPDF('p', 'mm', 'a4');
+            const pw = pdf.internal.pageSize.getWidth(), ph = pdf.internal.pageSize.getHeight();
+            let started = false;
+            for (let i = 0; i < songs.length; i++) {
+                window.showSaveStatus('جاري تجهيز PDF القائمة (' + (i + 1) + '/' + songs.length + ')…');
+                window.applyAutosaveData(songs[i]);
+                if (typeof render === 'function') render();
+                await new Promise((r) => setTimeout(r, 300));
+                const clone = window.buildPdfPreviewClone();
+                if (!clone) continue;
+                const buf = document.createElement('div');
+                buf.style.cssText = 'position:absolute;left:-10000px;top:0;width:794px;';
+                buf.appendChild(clone);
+                document.body.appendChild(buf);
+                let canvas;
+                try {
+                    canvas = await html2canvas(clone, { scale: 2, useCORS: true, logging: false, backgroundColor: '#ffffff', width: 794, height: clone.scrollHeight });
+                } finally { buf.remove(); }
+                const img = canvas.toDataURL('image/jpeg', 0.92);
+                const props = pdf.getImageProperties(img);
+                const rw = pw, rh = rw * props.height / props.width;
+                if (started) pdf.addPage();
+                started = true;
+                let left = rh, pos = 0;
+                pdf.addImage(img, 'JPEG', 0, pos, rw, rh);
+                left -= ph;
+                while (left > 0.5) { pos = left - rh; pdf.addPage(); pdf.addImage(img, 'JPEG', 0, pos, rw, rh); left -= ph; }
+            }
+            const fname = String(list.name || 'service-list').replace(/[\\/:*?"<>|]/g, '_');
+            pdf.save(fname + '.pdf');
+            window.showSaveStatus('تم تنزيل PDF القائمة 📄✨');
+        } catch (err) {
+            console.error('Setlist PDF error', err);
+            window.uiAlert('حدث خطأ أثناء تصدير القائمة: ' + (err && err.message || err));
+        } finally {
+            window.getPdfStyleValues = origSty;
+            try {
+                window.applyAutosaveData(savedData);
+                st.currentSongId = savedId; st.editingMode = savedMode;
+                if (typeof render === 'function') render();
+            } catch (e) { }
+        }
+    };
+
+    /* ---------- 8) استيراد ملف txt / ChordPro / كوردات فوق الكلمات ---------- */
+    const CHORD_RE = /^[A-G][#b]?(?:(?:maj|min|dim|aug|sus|add|m|M)[0-9]*|[0-9]+|[+°ø-]|\([^)]*\))*(?:\/[A-G][#b]?)?$/;
+    const SECTION_WORDS = /^(verse|chorus|bridge|intro|outro|pre-?chorus|refrain|tag|interlude|instrumental|solo|coda|بيت|مقطع|كورس|قرار|جواب|جسر|مقدمة|ختام)\b/i;
+    const isChordToken = (t) => CHORD_RE.test(t);
+    function chordLineTokens(line) {
+        if (!line || !line.trim() || /[؀-ۿ]/.test(line)) return null; // سطر فيه حروف عربية = كلمات
+        const re = /\S+/g; const toks = []; let m;
+        while ((m = re.exec(line))) toks.push({ t: m[0], col: m.index });
+        const real = toks.filter((x) => isChordToken(x.t));
+        if (!real.length) return null;
+        if (!toks.every((x) => isChordToken(x.t) || /^[|\-\/x×0-9()]+$/i.test(x.t))) return null;
+        return real;
+    }
+    window.convertImportedText = function (raw) {
+        const out = { title: '', key: '', tempo: '', text: '' };
+        const lines = String(raw || '').replace(/^﻿/, '').replace(/\r\n?/g, '\n').split('\n');
+        const res = [];
+        for (let i = 0; i < lines.length; i++) {
+            let line = lines[i].replace(/\s+$/, '');
+            // ChordPro directives
+            const dm = line.match(/^\s*\{\s*([a-zA-Z_]+)\s*(?::\s*(.*?))?\s*\}\s*$/);
+            if (dm) {
+                const name = dm[1].toLowerCase(), arg = (dm[2] || '').trim();
+                if (name === 'title' || name === 't') { if (!out.title) out.title = arg; }
+                else if (name === 'key' || name === 'k') { if (!out.key) out.key = arg; }
+                else if (name === 'tempo') { if (!out.tempo) out.tempo = arg.replace(/[^0-9]/g, ''); }
+                else if (/^(start_of_verse|sov)$/.test(name)) res.push('# ' + (arg || 'مقطع'));
+                else if (/^(start_of_chorus|soc)$/.test(name)) res.push('# ' + (arg || 'الكورس'));
+                else if (/^(start_of_bridge|sob)$/.test(name)) res.push('# ' + (arg || 'الجسر'));
+                else if (/^(comment|c|ci|cb|comment_italic|comment_box)$/.test(name) && arg) res.push('# ' + arg);
+                continue;
+            }
+            // رأس مقطع
+            const bm = line.match(/^\s*\[([^\]]+)\]\s*:?\s*$/);
+            if (bm && !isChordToken(bm[1].trim())) { res.push('# ' + bm[1].trim()); continue; }
+            const pm = line.match(/^\s*\(?\s*([A-Za-z؀-ۿ][^():]{0,22}?)\s*\)?\s*:\s*$/);
+            if ((pm && (SECTION_WORDS.test(pm[1].trim()) || /^\s*[A-Za-z؀-ۿ ]{1,22}:\s*$/.test(line))) && !chordLineTokens(line)) { res.push('# ' + pm[1].trim()); continue; }
+            if (SECTION_WORDS.test(line.trim()) && line.trim().length < 24 && !chordLineTokens(line)) { res.push('# ' + line.trim().replace(/[:\[\]()]/g, '')); continue; }
+            // كوردات فوق الكلمات
+            const toks = chordLineTokens(line);
+            if (toks) {
+                const next = lines[i + 1];
+                const nextIsLyric = next !== undefined && next.trim() && !chordLineTokens(next) && !/^\s*[\[{#]/.test(next) && !/^\s*\{/.test(next);
+                if (nextIsLyric) {
+                    let lyric = next.replace(/\s+$/, '');
+                    for (let k = toks.length - 1; k >= 0; k--) {
+                        const col = toks[k].col;
+                        while (lyric.length < col) lyric += ' ';
+                        lyric = lyric.slice(0, col) + '[' + toks[k].t + ']' + lyric.slice(col);
+                    }
+                    res.push(lyric);
+                    i++;
+                } else {
+                    res.push(toks.map((x) => '[' + x.t + ']').join('  '));
+                }
+                continue;
+            }
+            res.push(line);
+        }
+        out.text = res.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+        return out;
+    };
+    window.loadSmartImportFile = async function (ev) {
+        const input = ev && ev.target;
+        const file = input && input.files && input.files[0];
+        if (!file) return;
+        try {
+            if (file.size > 1024 * 1024) { window.uiAlert('الملف كبير جداً (أكتر من 1MB).'); return; }
+            const buf = await file.arrayBuffer();
+            let text;
+            try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); }
+            catch (e) { text = new TextDecoder('windows-1256').decode(buf); }
+            const conv = window.convertImportedText(text);
+            if (!conv.text.trim()) { window.uiAlert('الملف فاضي أو مش مفهوم.'); return; }
+            const ta = $('smartImportText');
+            if (ta) ta.value = conv.text;
+            const fill = (id, v) => { const el = $(id); if (el && v && !el.value.trim()) { el.value = v; return true; } return false; };
+            fill('title', conv.title || file.name.replace(/\.[^.]+$/, ''));
+            if (fill('key', conv.key)) window.state.originalKey = conv.key;
+            fill('tempo', conv.tempo);
+            window.showSaveStatus('تم تحويل الملف ✅ — راجع النص واضغط «استيراد»');
+        } catch (e) {
+            console.error(e);
+            window.uiAlert('تعذّرت قراءة الملف.');
+        } finally { if (input) input.value = ''; }
+    };
+
+    /* ---------- 9) إشعار صاحب الاقتراح ---------- */
+    window.recordProposalResult = async function (user, title, status) {
+        if (!user || !window.db) return;
+        try {
+            const ref = window.firebaseDoc(window.db, ...dataPath('taraneem_global', 'proposal_results'));
+            const snap = await window.withTimeout(window.firebaseGetDocFromServer(ref), 8000, null);
+            if (!snap) return; // مانقدرش نقرا = مانكتبش (عشان ماننسخش فوق نتايج ناس تانية)
+            let map = {};
+            if (snap.exists()) { try { map = JSON.parse(snap.data().dataPayload || '{}'); } catch (e) { map = {}; } }
+            const now = Date.now(), cutoff = now - 60 * 86400000;
+            Object.keys(map).forEach((u) => { map[u] = (map[u] || []).filter((x) => x.ts > cutoff); if (!map[u].length) delete map[u]; });
+            (map[user] = map[user] || []).push({ title: String(title || '').slice(0, 120), status, ts: now });
+            map[user] = map[user].slice(-20);
+            await window.withTimeout(window.firebaseSetDoc(ref, { dataPayload: JSON.stringify(map) }, { merge: true }), 10000, null);
+        } catch (e) { console.warn('recordProposalResult', e); }
+    };
+    let lastResultsCheck = 0;
+    window.checkProposalResults = async function (force) {
+        if (!window.activeAccount || !window.db) return;
+        if (!force && Date.now() - lastResultsCheck < 60000) return;
+        lastResultsCheck = Date.now();
+        try {
+            const ref = window.firebaseDoc(window.db, ...dataPath('taraneem_global', 'proposal_results'));
+            let snap = await window.withTimeout(window.firebaseGetDocFromServer(ref), 8000, null);
+            if (!snap) snap = await window.withTimeout(window.firebaseGetDoc(ref), 4000, null);
+            if (!snap || !snap.exists()) return;
+            let map = {};
+            try { map = JSON.parse(snap.data().dataPayload || '{}'); } catch (e) { return; }
+            const mine = map[window.activeAccount] || [];
+            const key = 'taraneem_results_seen_' + window.activeAccount;
+            const last = +localStorage.getItem(key) || 0;
+            const fresh = mine.filter((x) => x.ts > last);
+            if (!fresh.length) return;
+            localStorage.setItem(key, String(Math.max.apply(null, fresh.map((x) => x.ts))));
+            const label = { accepted: '✅ تم قبول ترنيمة', updated: '✅ تم تحديث ترنيمة', rejected: '❌ لم يتم اعتماد ترنيمة' };
+            const msg = fresh.map((x) => (label[x.status] || 'ردّ على') + ' «' + x.title + '»' + (x.status === 'accepted' ? ' وإضافتها للمكتبة الأساسية' : x.status === 'updated' ? ' في المكتبة الأساسية' : '')).join('\n');
+            window.uiAlert(msg, 'ردّ الإدارة على اقتراحاتك');
+        } catch (e) { console.warn('checkProposalResults', e); }
+    };
+    document.addEventListener('DOMContentLoaded', () => {
+        if (typeof window.finishLoginSetup === 'function') {
+            const origFinish = window.finishLoginSetup;
+            window.finishLoginSetup = function () {
+                const r = origFinish.apply(this, arguments);
+                setTimeout(() => window.checkProposalResults(), 3000);
+                return r;
+            };
+        }
+    });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') setTimeout(() => window.checkProposalResults(), 1500); });
+})();
+
+    </script>
+    <script>
+/* ===========================================================
+   Taraneem Pro — ملحوظات الأسطر (عامة للأدمن + شخصية لكل مستخدم)
+   - الملحوظة مربوطة برقم السطر (lineId) زي الكوردات، ومخزّنة بعيد عن نص الكلمات.
+   - عامة 📌: جوه الترنيمة (song.notes) — الأدمن بس يكتبها.
+   - شخصية 🔒: في حساب المستخدم (personalNotes[songId]) — بتظهر له هو بس.
+   =========================================================== */
+(function () {
+    'use strict';
+    const st = () => window.state;
+    const esc = (v) => window.escapeHtml(v);
+    const isAdmin = () => { try { return !!(window.isAdmin && window.isAdmin()); } catch (e) { return false; } };
+    const inPerf = () => document.body.classList.contains('performance-mode');
+    const newId = () => 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+    const VIEW_KEY = 'taraneem_notes_view';
+    const VIEW_LABEL = { full: 'مفتوحة', compact: 'مختصرة', off: 'مخفية' };
+    let view = 'full';
+    try { const v = localStorage.getItem(VIEW_KEY); if (VIEW_LABEL[v]) view = v; } catch (e) { }
+
+    function applyView() {
+        ['full', 'compact', 'off'].forEach((k) => document.body.classList.toggle('notes-view-' + k, k === view));
+        const lbl = document.getElementById('perfNotesLabel');
+        if (lbl) lbl.textContent = 'ملحوظات: ' + VIEW_LABEL[view];
+    }
+    window.cycleNotesView = function () {
+        view = view === 'full' ? 'compact' : view === 'compact' ? 'off' : 'full';
+        try { localStorage.setItem(VIEW_KEY, view); } catch (e) { }
+        applyView();
+        if (window.showSaveStatus) window.showSaveStatus('الملحوظات: ' + VIEW_LABEL[view]);
+    };
+    document.addEventListener('DOMContentLoaded', applyView);
+    applyView();
+
+    window.pdfIncludeNotes = () => { try { return localStorage.getItem('taraneem_pdf_notes') === '1'; } catch (e) { return false; } };
+    window.setPdfIncludeNotes = (on) => { try { localStorage.setItem('taraneem_pdf_notes', on ? '1' : '0'); } catch (e) { } };
+
+    /* ---------- الوصول للبيانات ---------- */
+    function songId() { return st().currentSongId || null; }
+    function personalEntry(create) {
+        const id = songId(); if (!id) return null;
+        const m = st().personalNotes = st().personalNotes || {};
+        if (!m[id] && create) m[id] = { ts: Date.now(), list: [] };
+        return m[id] || null;
+    }
+    function getList(scope, create) {
+        if (scope === 'public') return st().publicNotes = st().publicNotes || [];
+        const e = personalEntry(create);
+        return e ? e.list : [];
+    }
+    function canEdit(scope) {
+        if (scope === 'public') return isAdmin() && !inPerf();
+        return !!songId();
+    }
+    function lineSnippet(lineId) {
+        const idx = (st().lineIds || []).indexOf(lineId);
+        const ta = document.getElementById('lyrics');
+        if (idx < 0 || !ta) return '';
+        return String(ta.value.split('\n')[idx] || '').replace(/^\s*#\s*/, '').trim().slice(0, 40);
+    }
+
+    /* ---------- بناء الفهرس وقت الرسم ---------- */
+    let index = { line: {}, top: [], end: [], orphans: [] };
+    window.notesBegin = function (lines) {
+        index = { line: {}, top: [], end: [], orphans: [] };
+        const valid = new Set((st().lineIds || []).slice(0, lines.length));
+        ['public', 'personal'].forEach((scope) => {
+            getList(scope, false).forEach((n) => {
+                const item = { n, scope };
+                if (n.anchor === 'top') index.top.push(item);
+                else if (n.anchor === 'end') index.end.push(item);
+                else if (valid.has(n.lineId)) {
+                    (index.line[n.lineId] = index.line[n.lineId] || []).push(item);
+                    const i = st().lineIds.indexOf(n.lineId);
+                    if (lines[i] !== undefined) n.snippet = String(lines[i]).replace(/^\s*#\s*/, '').trim().slice(0, 40); // نحدّث آخر شكل للسطر (بدون ما نغيّر وقت التعديل)
+                } else index.orphans.push(item);
+            });
+        });
+    };
+
+    /* ---------- HTML ---------- */
+    function boxHtml(item, orphan) {
+        const { n, scope } = item;
+        const ed = canEdit(scope);
+        const ico = scope === 'public' ? '📌' : '🔒';
+        const who = scope === 'public' ? 'ملحوظة للجميع' : 'ملحوظتي (ليك بس)';
+        let h = '<div class="song-note note-' + scope + (orphan ? ' note-orphan' : '') + '" data-note="' + esc(n.id) + '" data-scope="' + scope + '" title="' + who + '">';
+        h += '<span class="note-ico">' + ico + '</span>';
+        h += '<span class="note-text">' + (orphan ? '<small class="note-was">كانت على: «' + esc(n.snippet || '؟') + '»</small><br>' : '') + esc(n.text) + '</span>';
+        if (ed) {
+            h += '<span class="note-controls hide-on-export">';
+            if (orphan) h += '<button type="button" onclick="startMoveNote(' + window.jsArg(scope) + ',' + window.jsArg(n.id) + ',event)" title="نقل لسطر تاني">نقل</button>';
+            h += '<button type="button" onclick="editNote(' + window.jsArg(scope) + ',' + window.jsArg(n.id) + ',event)" title="تعديل / حذف">✎</button></span>';
+        }
+        return h + '</div>';
+    }
+    function wrapHtml(items, extraClass, orphan) {
+        if (!items.length) return '';
+        return '<div class="song-notes-wrap ' + (extraClass || '') + '">' + items.map((it) => boxHtml(it, orphan)).join('') + '</div>';
+    }
+    function addRow(anchor, lineId) {
+        if (!st().notesMode) return '';
+        const moving = !!st().noteMove;
+        return '<div class="note-add-row hide-on-export"><button type="button" class="note-add-btn' + (moving ? ' moving' : '') + '" onclick="noteAddClick(' + window.jsArg(anchor) + ',' + window.jsArg(lineId || '') + ')">' +
+            (moving ? '⤵ انقل الملحوظة هنا' : '＋ ملحوظة') + '</button></div>';
+    }
+    window.notesHasAny = function () { return Object.keys(index.line).length > 0; };
+    window.notesHasLine = function (id) { return !!(index.line[id] && index.line[id].length); };
+    window.notesAfterLine = function (lineId) {
+        return wrapHtml(index.line[lineId] || [], 'side') + addRow('line', lineId);
+    };
+    window.notesTopHtml = function () { return wrapHtml(index.top, 'notes-top'); };
+    window.notesEndHtml = function () {
+        return wrapHtml(index.end, 'notes-end') +
+            (index.orphans.length ? '<div class="notes-orphans-title">ملحوظات سطرها اتمسح أو اتغيّر</div>' + wrapHtml(index.orphans, 'notes-orph', true) : '');
+    };
+    window.notesToolsHtml = function () {
+        if (!st().notesMode) return '';
+        const inc = window.pdfIncludeNotes();
+        const adminLine = isAdmin() ? '<span class="nt-legend">📌 عامة (بتظهر للكل)</span>' : '';
+        return '<div class="note-tools hide-on-export">' +
+            '<div class="nt-row"><b>وضع الملحوظات:</b> اضغط «＋ ملحوظة» تحت أي سطر أو عنوان. ' + adminLine + ' <span class="nt-legend">🔒 شخصية (ليك بس)</span></div>' +
+            '<div class="nt-row">' +
+            '<button type="button" onclick="noteAddClick(\'top\',\'\')">＋ ملحوظة أول الترنيمة</button>' +
+            '<button type="button" onclick="noteAddClick(\'end\',\'\')">＋ ملحوظة آخر الترنيمة</button>' +
+            '<label class="nt-chk"><input type="checkbox" ' + (inc ? 'checked' : '') + ' onchange="setPdfIncludeNotes(this.checked)"> اطبع الملحوظات في PDF</label>' +
+            '</div>' +
+            (st().noteMove ? '<div class="nt-row nt-warn">اختار السطر اللي عايز تنقل الملحوظة له (زر «انقل الملحوظة هنا»). <button type="button" onclick="cancelMoveNote()">إلغاء</button></div>' : '') +
+            '</div>';
+    };
+
+    /* ---------- حفظ ---------- */
+    async function persist(scope) {
+        if (scope === 'personal') {
+            const e = personalEntry(false);
+            if (e) e.ts = Date.now();
+            if (window.syncCloudData) window.syncCloudData();
+            return;
+        }
+        // عامة: نحدّث الملحوظات بس في النسخة المخزّنة من الترنيمة (من غير ما نحفظ تعديلات الكلمات اللي لسه مخلصتش)
+        const id = songId();
+        const notes = JSON.parse(JSON.stringify(st().publicNotes || []));
+        const base = st().baseLibrary.find((s) => s.id === id);
+        const priv = st().library.find((s) => s.id === id);
+        const target = (st().editingMode === 'base' && base) ? base : (priv || base);
+        if (!target) { if (window.showSaveStatus) window.showSaveStatus('الملحوظة هتتحفظ مع الترنيمة لما تحفظها'); return; }
+        target.notes = notes;
+        const n = String(target.lyrics || '').split('\n').length;
+        if (!target.lineIds || target.lineIds.length !== n) target.lineIds = window.defaultLineIds(target.id, n);
+        target.timestamp = Date.now();
+        if (target === base && target !== priv) {
+            if (window.syncBaseLibrary) { const ok = await window.syncBaseLibrary(); if (window.showSaveStatus) window.showSaveStatus(ok ? 'تم حفظ الملحوظة للجميع ✔️' : 'تعذّر حفظ الملحوظة في الأساسية ⚠️'); }
+        } else if (window.syncCloudData) { const ok = await window.syncCloudData(); if (ok && window.showSaveStatus) window.showSaveStatus('تم حفظ الملحوظة ✔️'); }
+    }
+    function rerender() { if (typeof render === 'function') render(); if (window.lucide) try { window.lucide.createIcons(); } catch (e) { } if (window.renderLibraryList) window.renderLibraryList(); if (window.renderBaseLibrary) window.renderBaseLibrary(); }
+
+    /* ---------- نافذة الكتابة ---------- */
+    async function openEditor(o) {
+        // o: { scope?, id?, anchor, lineId }
+        let scope = o.scope, existing = null;
+        if (o.id) existing = getList(scope, false).find((x) => x.id === o.id);
+        if (o.id && !existing) return;
+        const needsId = (scope === 'personal') || (!scope && !isAdmin());
+        if (!o.id && !isAdmin()) scope = 'personal';
+        if ((scope === 'personal' || (!o.id && !isAdmin())) && !songId()) {
+            return window.uiAlert('احفظ الترنيمة الأول (زر حفظ)، وبعدها تقدر تضيف ملحوظتك الشخصية عليها.');
+        }
+        const wrap = document.createElement('div');
+        const ta = document.createElement('textarea');
+        ta.rows = 4; ta.style.cssText = 'width:100%;box-sizing:border-box;border-radius:12px;padding:10px;font-family:inherit;font-size:1rem;margin-top:6px;direction:rtl';
+        ta.placeholder = 'اكتب الملحوظة هنا… (مثال: ندخل بالدرامز هنا)';
+        ta.value = existing ? existing.text : '';
+        let scopeSel = null;
+        const where = o.anchor === 'top' ? 'أول الترنيمة' : o.anchor === 'end' ? 'آخر الترنيمة' : 'تحت السطر: «' + (lineSnippet(o.lineId) || '…') + '»';
+        const head = document.createElement('div');
+        head.textContent = (existing ? 'تعديل ملحوظة ' : 'ملحوظة جديدة ') + '— ' + where;
+        head.style.cssText = 'font-size:.9rem;opacity:.85';
+        wrap.appendChild(head);
+        if (!existing && isAdmin()) {
+            const row = document.createElement('div');
+            row.style.cssText = 'display:flex;gap:14px;margin:10px 0 2px;flex-wrap:wrap';
+            [['public', '📌 عامة (للكل)'], ['personal', '🔒 شخصية (ليا بس)']].forEach(([v, label], i) => {
+                const l = document.createElement('label'); l.style.cssText = 'display:flex;gap:6px;align-items:center;cursor:pointer';
+                const r = document.createElement('input'); r.type = 'radio'; r.name = 'noteScope'; r.value = v; r.checked = (scope ? scope === v : i === 0);
+                l.appendChild(r); l.appendChild(document.createTextNode(label)); row.appendChild(l);
+            });
+            wrap.appendChild(row);
+            scopeSel = row;
+        } else if (existing) {
+            const sc = document.createElement('div');
+            sc.style.cssText = 'margin-top:6px;font-size:.85rem;opacity:.8';
+            sc.textContent = scope === 'public' ? '📌 ملحوظة عامة — بتظهر لكل المستخدمين' : '🔒 ملحوظة شخصية — بتظهر ليك بس';
+            wrap.appendChild(sc);
+        } else {
+            const sc = document.createElement('div');
+            sc.style.cssText = 'margin-top:6px;font-size:.85rem;opacity:.8';
+            sc.textContent = '🔒 ملحوظة شخصية — بتظهر ليك بس';
+            wrap.appendChild(sc);
+        }
+        wrap.appendChild(ta);
+        const actions = [];
+        if (existing) actions.push({ label: 'حذف', kind: 'danger', value: 'del' });
+        actions.push({ label: 'إلغاء', kind: 'ghost', value: 'cancel' });
+        actions.push({ label: 'حفظ', kind: 'primary', value: 'save' });
+        const pr = window.uiModal({ title: '', content: wrap, dismissValue: 'cancel', actions });
+        setTimeout(() => { try { ta.focus(); } catch (e) { } }, 50);
+        const choice = await pr;
+        if (choice === 'cancel') return;
+        if (scopeSel) { const r = scopeSel.querySelector('input:checked'); if (r) scope = r.value; }
+        if (!scope) scope = 'personal';
+        if (scope === 'personal' && !songId()) return window.uiAlert('احفظ الترنيمة الأول عشان تقدر تضيف ملحوظة شخصية.');
+        const text = ta.value.trim();
+        if (choice === 'del' || (existing && !text)) {
+            if (existing) {
+                const list = getList(scope, false);
+                const i = list.findIndex((x) => x.id === existing.id);
+                if (i > -1) list.splice(i, 1);
+                await persist(scope); rerender();
+                if (window.showUndoToast) window.showUndoToast('تم حذف الملحوظة', async () => {
+                    getList(scope, true).splice(Math.min(i, getList(scope, true).length), 0, existing);
+                    await persist(scope); rerender();
+                });
+            }
+            return;
+        }
+        if (!text) return;
+        if (existing) { existing.text = text; existing.ts = Date.now(); }
+        else {
+            getList(scope, true).push({ id: newId(), anchor: o.anchor, lineId: o.anchor === 'line' ? o.lineId : null, text, snippet: o.anchor === 'line' ? lineSnippet(o.lineId) : '', ts: Date.now() });
+        }
+        await persist(scope); rerender();
+    }
+    window.openNoteEditor = openEditor;
+    window.editNote = function (scope, id, ev) {
+        if (ev) { ev.stopPropagation(); ev.preventDefault(); }
+        const n = getList(scope, false).find((x) => x.id === id);
+        if (n) openEditor({ scope, id, anchor: n.anchor, lineId: n.lineId });
+    };
+
+    /* ---------- نقل ملحوظة سطرها اتمسح ---------- */
+    window.startMoveNote = function (scope, id, ev) {
+        if (ev) { ev.stopPropagation(); ev.preventDefault(); }
+        st().noteMove = { scope, id };
+        st().notesMode = true;
+        syncModeUi();
+        rerender();
+        document.getElementById('previewContent') && document.getElementById('previewContent').scrollIntoView({ block: 'start' });
+    };
+    window.cancelMoveNote = function () { st().noteMove = null; rerender(); };
+    window.noteAddClick = async function (anchor, lineId) {
+        const mv = st().noteMove;
+        if (mv) {
+            const n = getList(mv.scope, false).find((x) => x.id === mv.id);
+            st().noteMove = null;
+            if (n) {
+                n.anchor = anchor; n.lineId = anchor === 'line' ? lineId : null;
+                n.snippet = anchor === 'line' ? lineSnippet(lineId) : ''; n.ts = Date.now();
+                await persist(mv.scope);
+            }
+            rerender();
+            return;
+        }
+        openEditor({ anchor, lineId });
+    };
+
+    /* ---------- وضع الملحوظات ---------- */
+    function syncModeUi() {
+        const on = !!st().notesMode;
+        document.body.classList.toggle('notes-mode', on);
+        const b = document.getElementById('btnToggleNotesMode');
+        if (b) b.classList.toggle('active', on);
+    }
+    window.toggleNotesMode = function () {
+        st().notesMode = !st().notesMode;
+        if (!st().notesMode) st().noteMove = null;
+        syncModeUi();
+        rerender();
+        if (window.showSaveStatus) window.showSaveStatus(st().notesMode ? 'وضع الملحوظات شغّال — اضغط ＋ ملحوظة تحت أي سطر' : 'تم قفل وضع الملحوظات');
+        if (st().notesMode) { const pv = document.getElementById('previewContent'); if (pv && pv.scrollIntoView) { try { pv.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch (e) { } } }
+    };
+
+    /* ---------- تفاعلات: فتح المختصرة + ضغطة طويلة في وضع العزف ---------- */
+    document.addEventListener('click', (e) => {
+        const box = e.target.closest && e.target.closest('.song-note');
+        if (!box || e.target.closest('.note-controls')) return;
+        if (document.body.classList.contains('notes-view-compact')) box.classList.toggle('open');
+    });
+    let lp = null;
+    function clearLp() { if (lp) { clearTimeout(lp.t); lp = null; } }
+    document.addEventListener('pointerdown', (e) => {
+        if (!inPerf() || !e.target.closest) return;
+        if (e.target.closest('.song-note') || e.target.closest('.perf-controls')) return;
+        const el = e.target.closest('#previewContent .line, #previewContent .section-header');
+        if (!el || !el.dataset.lineId) return;
+        clearLp();
+        lp = {
+            x: e.clientX, y: e.clientY, id: el.dataset.lineId,
+            t: setTimeout(() => {
+                const id = lp && lp.id; lp = null;
+                if (!id) return;
+                try { navigator.vibrate && navigator.vibrate(25); } catch (er) { }
+                window.__noteLongPress = Date.now();
+                openEditor({ scope: 'personal', anchor: 'line', lineId: id });
+            }, 650)
+        };
+    }, true);
+    document.addEventListener('pointermove', (e) => { if (lp && (Math.abs(e.clientX - lp.x) > 10 || Math.abs(e.clientY - lp.y) > 10)) clearLp(); }, true);
+    ['pointerup', 'pointercancel', 'scroll'].forEach((ev) => document.addEventListener(ev, clearLp, true));
+    document.addEventListener('contextmenu', (e) => { if (inPerf() && window.__noteLongPress && Date.now() - window.__noteLongPress < 1500) e.preventDefault(); }, true);
+
+    /* ---------- PDF ---------- */
+    window.prepareNotesForPdf = function (clone) {
+        clone.querySelectorAll('.note-add-row,.note-tools,.note-controls,.hide-on-export').forEach((el) => el.remove());
+        if (!window.pdfIncludeNotes()) {
+            clone.querySelectorAll('.song-notes-wrap,.notes-orphans-title').forEach((el) => el.remove());
+            clone.querySelectorAll('.has-notes').forEach((el) => el.classList.remove('has-notes'));
+            clone.querySelectorAll('.has-note').forEach((el) => el.classList.remove('has-note'));
+            return;
+        }
+        clone.querySelectorAll('.song-notes-wrap').forEach((el) => el.classList.add('pdf-note'));
+        clone.querySelectorAll('.song-note').forEach((el) => el.classList.add('open'));
+    };
+
+    /* ---------- شارة 📝 في قوائم المكتبة ---------- */
+    const prevTags = window.tagsLineHtml;
+    window.noteCount = function (song) {
+        if (!song) return 0;
+        const pub = Array.isArray(song.notes) ? song.notes.length : 0;
+        const e = st().personalNotes && st().personalNotes[song.id];
+        return pub + (e && Array.isArray(e.list) ? e.list.length : 0);
+    };
+    window.tagsLineHtml = function (song) {
+        const base = prevTags ? prevTags(song) : '';
+        const c = window.noteCount(song);
+        return c ? '<span class="song-tags">📝 ' + c + (c === 1 ? ' ملحوظة' : ' ملحوظات') + '</span>' + base : base;
+    };
+
+    /* ---------- CSS ---------- */
+    const css = document.createElement('style');
+    css.id = 'taraneem-notes-css';
+    css.textContent = `
+    .song-notes-wrap{margin:2px 0 6px;direction:rtl;text-align:right}
+    .song-note{display:flex;gap:8px;align-items:flex-start;border-radius:10px;padding:6px 10px;margin:4px 0;font-size:max(14px,calc(var(--preview-font-size,24px) * .58));line-height:1.55;font-family:inherit;box-shadow:0 1px 3px rgba(0,0,0,.12)}
+    .note-public{background:#dcf1ee;color:#1f5a54;border:1px solid #a6d8d1}
+    .note-personal{background:#ebe7fb;color:#4a3f8f;border:1px solid #c3bbf0}
+    .note-orphan{border-style:dashed}
+    .note-was{opacity:.75;font-size:.8em}
+    .note-ico{flex:none}
+    .note-text{flex:1;white-space:pre-wrap;word-break:break-word}
+    .note-controls{flex:none;display:flex;gap:6px}
+    .note-controls button{background:rgba(0,0,0,.08);border:none;border-radius:8px;padding:2px 10px;cursor:pointer;font-family:inherit;font-size:.85em;color:inherit}
+    .notes-orphans-title{margin-top:18px;font-size:.8em;opacity:.7;font-weight:700}
+    .note-add-row{display:none}
+    body.notes-mode .note-add-row{display:block;text-align:left;margin:-2px 0 2px}
+    .note-add-btn{background:transparent;border:1px dashed rgba(108,92,231,.55);color:var(--primary-color,#6c5ce7);border-radius:50px;padding:1px 12px;font-size:.72rem;cursor:pointer;font-family:inherit;opacity:.8}
+    .note-add-btn:hover{opacity:1;background:rgba(108,92,231,.08)}
+    .note-add-btn.moving{background:#dcf1ee;color:#1f5a54;border-color:#a6d8d1;opacity:1}
+    .note-tools{background:rgba(108,92,231,.08);border:1px solid rgba(108,92,231,.25);border-radius:14px;padding:10px 14px;margin:0 0 12px;direction:rtl;font-size:.85rem;line-height:1.8}
+    .note-tools .nt-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+    .note-tools button{border:1px solid rgba(108,92,231,.5);background:var(--surface-color,#fff);color:var(--text-color,#333);border-radius:50px;padding:3px 14px;cursor:pointer;font-family:inherit;font-size:.8rem}
+    .nt-legend{opacity:.8}.nt-warn{color:#4a7f78;font-weight:700}.nt-chk{display:flex;gap:6px;align-items:center;cursor:pointer}
+    /* العرض: مختصر / مخفي (الإلغاء في وضع الملحوظات عشان تقدر تعدّل) */
+    body.notes-view-off:not(.notes-mode) .song-notes-wrap:not(.pdf-note),body.notes-view-off:not(.notes-mode) .notes-orphans-title{display:none}
+    body.notes-view-compact:not(.notes-mode) .song-note:not(.open){display:inline-flex;padding:1px 8px;cursor:pointer;margin:2px 4px}
+    body.notes-view-compact:not(.notes-mode) .song-note:not(.open) .note-text,body.notes-view-compact:not(.notes-mode) .song-note:not(.open) .note-controls{display:none}
+    .pdf-note .song-note{display:flex!important}.pdf-note .note-text{display:block!important}
+    body.performance-mode #previewContent .line,body.performance-mode #previewContent .section-header{-webkit-touch-callout:none}
+    /* موبايل/شاشة ضيقة: الملحوظة تحت السطر مع مسافة تحمي كوردات السطر اللي بعده من التداخل */
+    .song-notes-wrap.side{margin-bottom:calc(var(--chord-size,16px) * 2.2)}
+    body.performance-mode .song-notes-wrap.side{margin-top:calc(var(--preview-font-size,24px) * -1.7)}
+    /* شاشة عريضة (تابلت/كمبيوتر): الملحوظات على الشمال جنب السطر بدل ما تغطي الكوردات */
+    @media (min-width:720px){
+      .lyrics-wrapper.has-notes{display:grid;grid-template-columns:minmax(0,1fr) minmax(190px,32%);column-gap:18px;align-items:start}
+      .lyrics-wrapper.has-notes > *{grid-column:1 / -1}
+      .lyrics-wrapper.has-notes > .section-header{justify-self:start}
+      .lyrics-wrapper.has-notes > .line.has-note,.lyrics-wrapper.has-notes > .section-header.has-note{grid-column:1}
+      .lyrics-wrapper.has-notes > .song-notes-wrap.side{grid-column:2;margin:calc(var(--preview-font-size,24px) * .55) 0 .5em;align-self:start}
+    }
+    `;
+    document.head.appendChild(css);
+})();
+
+    </script>
 </body>
 
-</html>
+</html>
