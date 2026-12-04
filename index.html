@@ -16,7 +16,7 @@
         document.head.appendChild(meta);
     </script>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>Taraneem Editor Pro - محرّر الترانيم</title>
     <!-- Google Fonts: Cairo for Arabic and English (unified look) -->
     <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
@@ -171,6 +171,7 @@
             background-color: var(--bg-color);
             color: var(--text-color);
             min-height: 100vh;
+            min-height: 100dvh;
             transition: background-color 0.3s, color 0.3s;
             padding-bottom: 120px;
         }
@@ -766,6 +767,7 @@
             position: sticky;
             top: 7.5rem;
             max-height: calc(100vh - 9rem);
+            max-height: calc(100dvh - 9rem);
             overflow-y: auto;
             scrollbar-width: thin;
         }
@@ -886,6 +888,7 @@
             border-radius: 0;
             width: 100vw;
             height: 100vh;
+            height: 100dvh;
             max-width: none;
             max-height: none;
             overflow-y: auto;
@@ -1757,6 +1760,62 @@
 
             body.performance-mode .preview-container {
                 padding: 20px 10px 70px 10px;
+            }
+        }
+
+        /* ================= إصلاحات الموبايل والتابلت ================= */
+        /* ملاءمة الترنيمة لعرض الشاشة: --fit-scale يتحدد تلقائياً من الجافاسكربت */
+        .line { font-size: calc(var(--preview-font-size) * var(--fit-scale, 1)); }
+        .chord { font-size: calc(var(--chord-size) * var(--fit-scale, 1)); }
+        body.performance-mode .chord { font-size: calc(var(--chord-size) * 1.1 * var(--fit-scale, 1)) !important; }
+        .line.fit-nowrap { white-space: nowrap; }
+
+        /* منع اتساع الصفحة بسبب عناصر الشبكة (شريط الكوردات الجانبي) */
+        .editor-workspace > * { min-width: 0; }
+        .chords-sidebar { box-sizing: border-box; max-width: 100%; }
+
+        /* أهداف لمس مريحة */
+        .perf-controls input[type="range"] {
+            box-sizing: content-box;
+            padding: 11px 0;
+            background-clip: content-box;
+            touch-action: pan-x;
+        }
+        button[onclick*="logoutCustom"] { min-width: 40px; min-height: 40px; }
+        @media (pointer: coarse) {
+            .copy-section-btn { box-sizing: content-box; padding: 8px; margin: -8px -8px -8px 2px; }
+        }
+
+        /* مناطق آمنة (نوتش iPhone وشريط الهوم) */
+        @supports (padding: max(0px)) {
+            html { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
+            body { padding-top: env(safe-area-inset-top); }
+            .sticky-toolbar { top: max(20px, calc(env(safe-area-inset-top) + 8px)); }
+            .perf-controls { bottom: max(15px, calc(env(safe-area-inset-bottom) + 8px)); }
+            .quick-settings-fab { bottom: max(15px, calc(env(safe-area-inset-bottom) + 8px)); }
+        }
+
+        /* موبايل أفقي (ارتفاع قصير) */
+        @media (max-height: 500px) and (orientation: landscape) {
+            .sticky-toolbar {
+                top: 6px;
+                padding: 6px 14px;
+                margin-bottom: 12px;
+                gap: 8px;
+                flex-wrap: nowrap;
+                justify-content: flex-start;
+                overflow-x: auto;
+                overflow-y: hidden;
+                border-radius: 30px;
+                scrollbar-width: none;
+            }
+            .sticky-toolbar::-webkit-scrollbar { display: none; }
+            .sticky-toolbar > *, .sticky-toolbar .toolbar-group { flex-shrink: 0; flex-wrap: nowrap; }
+            body.performance-mode .preview-container { padding-top: 12px; }
+            body.performance-mode .song-meta { padding-bottom: 8px; }
+            @supports (padding: max(0px)) {
+                .sticky-toolbar { top: 6px; }
+                .perf-controls { bottom: max(5px, calc(env(safe-area-inset-bottom) + 3px)); }
             }
         }
     </style>
@@ -5099,7 +5158,62 @@
             applyChords(); autoSave();
         }
 
+        // ملاءمة الترنيمة لعرض الشاشة: لو أي سطر فيه كوردات أعرض من الشاشة (موبايل/تابلت)
+        // بنصغّر الخط بنسبة موحدة بدل ما الكوردات تطلع برّه الشاشة أو تتفكك عن الكلمات
+        const FIT_MIN_SCALE = 0.55;
         function applyChords() {
+            const cont = document.getElementById('captureArea');
+            if (cont) {
+                cont.style.removeProperty('--fit-scale');
+                cont.querySelectorAll('.line.fit-nowrap').forEach(l => l.classList.remove('fit-nowrap'));
+            }
+            applyChordsCore();
+            try { fitSongToWidth(cont); } catch (e) { console.warn('fit failed', e); }
+        }
+
+        function fitSongToWidth(cont) {
+            if (!cont) return;
+            const lines = Array.from(cont.querySelectorAll('.line')).filter(l => l.querySelector('.chord'));
+            if (!lines.length) return;
+            lines.forEach(l => l.classList.add('fit-nowrap'));
+            let ratio = 1;
+            lines.forEach(l => {
+                const lr = l.getBoundingClientRect();
+                if (lr.width < 40) return;
+                let need = 0;
+                l.childNodes.forEach(n => {
+                    if (n.nodeType === 3 && n.textContent.trim()) {
+                        const r = document.createRange(); r.selectNodeContents(n);
+                        const b = r.getBoundingClientRect();
+                        if (b.width) need = Math.max(need, lr.right - b.left);
+                    }
+                });
+                l.querySelectorAll('.chord').forEach(c => {
+                    const b = c.getBoundingClientRect();
+                    need = Math.max(need, lr.right - b.left);
+                });
+                if (need > lr.width + 1) ratio = Math.min(ratio, lr.width / need);
+            });
+            lines.forEach(l => l.classList.remove('fit-nowrap'));
+            if (ratio >= 0.999) return;
+            const target = ratio * 0.985;
+            const fits = target >= FIT_MIN_SCALE;
+            cont.style.setProperty('--fit-scale', Math.max(FIT_MIN_SCALE, target).toFixed(3));
+            if (fits) lines.forEach(l => l.classList.add('fit-nowrap'));
+            applyChordsCore();
+            if (!fits) {
+                // آخر حل: لو حتى بأصغر خط مش مدخل، نمنع الكوردات من الخروج برّه الشاشة
+                lines.forEach(l => {
+                    const lr = l.getBoundingClientRect();
+                    l.querySelectorAll('.chord').forEach(c => {
+                        const b = c.getBoundingClientRect();
+                        if (b.left < lr.left) c.style.right = (parseFloat(c.style.right) - (lr.left - b.left)) + 'px';
+                    });
+                });
+            }
+        }
+
+        function applyChordsCore() {
             // First, remove ALL chords from ALL lines to ensure a clean slate
             document.querySelectorAll(".line .chord").forEach(c => c.remove());
 
@@ -5123,6 +5237,7 @@
                         rightEm = rightPx / fontSize; cData.rightEm = rightEm;
                     }
                     span.style.right = `${rightEm * fontSize}px`;
+                    span.dataset.rightEm = rightEm;
                     span.style.left = 'auto';
                     span.innerText = cData.chord;
                     
@@ -5185,6 +5300,8 @@
         const handleDragEnd = () => { if (state.dragging) { saveToHistory(); autoSave(); state.dragging = null; } };
         document.addEventListener("pointermove", handleDragMove); document.addEventListener("pointerup", handleDragEnd); document.addEventListener("pointercancel", handleDragEnd);
         window.addEventListener('resize', () => { if (!state.dragging) applyChords(); });
+        // بعد تحميل الخط (Cairo) تتغير قياسات الكلام، فنعيد الضبط
+        if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { try { applyChords(); } catch (e) { } });
 
         // ── تسمية موسيقية صحيحة (Bb لا A# عند النزول، إلخ) ──
         const AMBIGUOUS_PITCH_CLASSES = new Set([1, 3, 6, 8, 10]); // Db/Eb/Gb/Ab/Bb
@@ -5527,8 +5644,12 @@
                 line.style.marginBottom = '0.5em';
                 line.style.display = 'block';
                 line.style.lineHeight = sty.ls;
+                line.classList.remove('fit-nowrap');
                 
                 line.querySelectorAll('.chord').forEach(chord => {
+                    if (chord.dataset.rightEm !== undefined && chord.dataset.rightEm !== '') {
+                        chord.style.right = (parseFloat(chord.dataset.rightEm) * parseFloat(sty.fs)) + 'px';
+                    }
                     chord.style.fontSize = sty.cs + 'px';
                     chord.style.top = '0'; // وضع الكورد في أعلى المساحة الموفرة
                     chord.style.color = '#0d9488';
