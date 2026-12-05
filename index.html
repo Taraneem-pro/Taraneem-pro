@@ -1763,6 +1763,15 @@
             }
         }
 
+
+        /* ===== قوائم الخدمة: عامة / شخصية ===== */
+        .setlist-section-title { margin: 14px 4px 8px; font-weight: bold; color: var(--text-muted); display: flex; align-items: center; gap: 6px; font-size: 0.95rem; }
+        .setlist-section-title small { font-weight: normal; opacity: 0.8; }
+        .setlist-public-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 0.72rem; font-weight: bold; padding: 2px 9px; border-radius: 12px; background: #dcf1ee; color: #1f5a54; border: 1px solid #a6d8d1; }
+        [data-theme="dark"] .setlist-public-badge { background: #233a3a; color: #bfeede; border-color: #3d6b66; }
+        .list-item.setlist-public { border-right: 4px solid #a6d8d1; }
+        [data-theme="dark"] .list-item.setlist-public { border-right-color: #3d6b66; }
+
         /* ================= إصلاحات الموبايل والتابلت ================= */
         /* ملاءمة الترنيمة لعرض الشاشة: --fit-scale يتحدد تلقائياً من الجافاسكربت */
         .line { font-size: calc(var(--preview-font-size) * var(--fit-scale, 1)); }
@@ -2241,6 +2250,8 @@
 
                 // 2. مزامنة المكتبة الأساسية للجميع
                 if (window.subscribeBaseLibrary) window.subscribeBaseLibrary();
+                // 2-ب. مزامنة قوائم الخدمة العامة (الأدمن بيكتب، الكل بيقرأ)
+                if (window.subscribePublicSetlists) window.subscribePublicSetlists();
 
                 // 3. مزامنة طلبات الإضافة (للأدمن فقط) والتنبيه
                 if (window.unsubscribePending) window.unsubscribePending();
@@ -2277,10 +2288,13 @@
                 window.activeAccount = null;
                 if (window.unsubscribeSnapshot) window.unsubscribeSnapshot();
                 if (window.unsubscribeBase) window.unsubscribeBase();
+                if (window.unsubscribePublicSetlists) { window.unsubscribePublicSetlists(); window.unsubscribePublicSetlists = null; }
                 if (window.unsubscribePending) window.unsubscribePending();
 
                 window.state.library = [];
                 window.state.setlists = [];
+                window.state.publicSetlists = [];
+                window.state.publicSetlistTombs = {};
                 window.state.baseLibrary = [];
                 window.state.pendingRequests = [];
                 window.state.tombstones = {};
@@ -2836,9 +2850,13 @@
             <!-- تبويب قوائم الخدمة -->
             <div id="setlistsTab" class="tab-content">
                 <div
-                    style="display: flex; gap: var(--spacing-md); margin-bottom: var(--spacing-lg); background: var(--surface-color); padding: var(--spacing-lg); border-radius: var(--radius-lg); border: 1px solid rgba(0,0,0,0.04);">
+                    style="display: flex; flex-wrap: wrap; gap: var(--spacing-md); margin-bottom: var(--spacing-lg); background: var(--surface-color); padding: var(--spacing-lg); border-radius: var(--radius-lg); border: 1px solid rgba(0,0,0,0.04);">
                     <input type="text" id="newSetlistName" placeholder="اسم قائمة الخدمة (مثال: اجتماع الأحد)"
                         style="flex: 1; border-radius: var(--border-radius); min-width: 0;">
+                    <select id="newSetlistScope" style="display:none; min-width: 150px; font-weight: bold;" title="نوع القائمة">
+                        <option value="personal">شخصية (ليّ فقط)</option>
+                        <option value="public">عامة (للجميع)</option>
+                    </select>
                     <button class="btn-solid-primary" onclick="createNewSetlist()"><i data-lucide="plus"></i> إنشاء
                         قائمة</button>
                 </div>
@@ -3502,7 +3520,7 @@
             isDarkMode: true, originalKey: "", tempo: "",
             isEditMode: false, copiedSection: null, currentSongId: null,
             editingMode: 'private',
-            library: [], baseLibrary: [], pendingRequests: [], setlists: [], tombstones: {}, personalNotes: {}, publicNotes: [], notesMode: false, noteMove: null, expandedSetlists: {},
+            library: [], baseLibrary: [], pendingRequests: [], setlists: [], publicSetlists: [], publicSetlistTombs: {}, tombstones: {}, personalNotes: {}, publicNotes: [], notesMode: false, noteMove: null, expandedSetlists: {},
             scrollInterval: null, isScrolling: false, activeSetlistIndex: -1, activeSetlistSongs: []
         };
 
@@ -3761,6 +3779,11 @@
                 if (dashbtnLogout) {
                     dashbtnLogout.style.display = window.activeAccount ? 'flex' : 'none';
                 }
+
+                // اختيار نوع قائمة الخدمة (عامة/شخصية) للأدمن فقط
+                const scopeSel = document.getElementById('newSetlistScope');
+                if (scopeSel) { scopeSel.style.display = window.isAdmin() ? '' : 'none'; if (!window.isAdmin()) scopeSel.value = 'personal'; }
+                if (window.renderSetlists) window.renderSetlists();
 
                 if (window.isAdmin()) {
                     if (pendingTab) pendingTab.style.display = 'block';
@@ -4132,132 +4155,288 @@
             if (modal) modal.classList.remove('active');
         }
 
+
+        // ================= قوائم الخدمة العامة =================
+        // القوائم العامة بتتخزن في مستند مشترك (taraneem_global/public_setlists): الأدمن بس بيكتب والكل بيقرأ.
+        // ترانيم القائمة العامة لازم تكون من المكتبة الأساسية (عشان تظهر عند الكل).
+        window.findSetlist = function (id) {
+            const st = window.state;
+            return (st.setlists || []).find(l => l.id === id) || (st.publicSetlists || []).find(l => l.id === id) || null;
+        };
+        window.isPublicSetlist = function (list) {
+            return !!list && (window.state.publicSetlists || []).indexOf(list) > -1;
+        };
+        window.canEditSetlist = function (list) {
+            return !window.isPublicSetlist(list) || window.isAdmin();
+        };
+        // حفظ أي تعديل على قائمة (عامة => سحابة مشتركة، شخصية => حساب المستخدم)
+        window.persistSetlist = function (list) {
+            if (window.isPublicSetlist(list)) {
+                if (!window.isAdmin()) return Promise.resolve(false);
+                list.updatedAt = Date.now();
+                return window.syncPublicSetlists();
+            }
+            return window.syncCloudData ? window.syncCloudData() : Promise.resolve(true);
+        };
+        window.publicSetlistsRef = function () {
+            return window.firebaseDoc(window.db, 'artifacts', window.appId, 'public', 'data', 'taraneem_global', 'public_setlists');
+        };
+        window.parsePublicSetlists = function (docSnap) {
+            const out = { lists: [], tombstones: {} };
+            try {
+                if (docSnap && docSnap.exists()) {
+                    const p = JSON.parse(docSnap.data().dataPayload || '{}');
+                    out.lists = (Array.isArray(p) ? p : (p.lists || [])).filter(l => l && l.id && Array.isArray(l.songs));
+                    out.tombstones = (!Array.isArray(p) && p.tombstones) || {};
+                }
+            } catch (e) { }
+            return out;
+        };
+        window.mergePublicSetlists = function (local, remote) {
+            const tomb = {};
+            [remote.tombstones, local.tombstones].forEach(m => Object.keys(m || {}).forEach(k => { tomb[k] = Math.max(tomb[k] || 0, m[k] || 0); }));
+            const alive = l => !(tomb[l.id] != null && (l.updatedAt || 0) <= tomb[l.id]);
+            const rmap = new Map((remote.lists || []).map(l => [l.id, l]));
+            const out = []; const seen = new Set();
+            (local.lists || []).forEach(l => {
+                if (!l || !l.id || seen.has(l.id) || !alive(l)) return;
+                const r = rmap.get(l.id);
+                out.push(r && (r.updatedAt || 0) > (l.updatedAt || 0) ? r : l); seen.add(l.id);
+            });
+            (remote.lists || []).forEach(l => { if (l && l.id && !seen.has(l.id) && alive(l)) { out.push(l); seen.add(l.id); } });
+            return { lists: out, tombstones: tomb };
+        };
+        window.subscribePublicSetlists = function () {
+            if (!window.db || !window.firebaseOnSnapshot) return;
+            if (window.unsubscribePublicSetlists) window.unsubscribePublicSetlists();
+            window.unsubscribePublicSetlists = window.firebaseOnSnapshot(window.publicSetlistsRef(), { includeMetadataChanges: true }, (docSnap) => {
+                if (window._publicSetlistsSaving) return;
+                const parsed = window.parsePublicSetlists(docSnap);
+                if (!docSnap.exists() && docSnap.metadata && docSnap.metadata.fromCache) return;
+                window.state.publicSetlists = parsed.lists;
+                window.state.publicSetlistTombs = parsed.tombstones;
+                if (window.renderSetlists) window.renderSetlists();
+            }, () => { });
+        };
+        window.syncPublicSetlists = function () {
+            // نخلّي الحفظات ورا بعض عشان ما تتداخلش
+            window._publicSyncChain = (window._publicSyncChain || Promise.resolve()).then(() => window._doSyncPublicSetlists()).catch(() => false);
+            return window._publicSyncChain;
+        };
+        window._doSyncPublicSetlists = async function () {
+            if (!window.activeAccount || !window.db || !window.isAdmin()) return false;
+            if (navigator.onLine === false) { window.showSaveStatus('تعديل القوائم العامة محتاج اتصال بالإنترنت 📴'); return false; }
+            const st = window.state;
+            window._publicSetlistsSaving = true;
+            try {
+                const ref = window.publicSetlistsRef();
+                // نقرأ آخر نسخة من السيرفر وندمج، عشان ما نكتبش فوق تعديل جاي من جهاز تاني
+                let remote = { lists: [], tombstones: {} };
+                try {
+                    const snap = window.firebaseGetDocFromServer
+                        ? await window.withTimeout(window.firebaseGetDocFromServer(ref), 15000, null)
+                        : await window.firebaseGetDoc(ref);
+                    if (snap) remote = window.parsePublicSetlists(snap);
+                } catch (e) { }
+                const merged = window.mergePublicSetlists({ lists: st.publicSetlists, tombstones: st.publicSetlistTombs }, remote);
+                const res = await window.withTimeout(window.firebaseSetDoc(ref, {
+                    dataPayload: JSON.stringify(merged), updatedAt: Date.now(), updatedBy: window.activeAccount
+                }, { merge: true }).then(() => 'ok'), 20000, 'timeout');
+                if (res === 'timeout') throw new Error('انتهت مهلة الاتصال بالسحابة');
+                st.publicSetlists = merged.lists; st.publicSetlistTombs = merged.tombstones;
+                if (window.showSaveStatus) window.showSaveStatus('تم حفظ القوائم العامة ☁️');
+                return true;
+            } catch (e) {
+                console.error('public setlists sync error', e);
+                if (window.showSaveStatus) window.showSaveStatus('تعذّر حفظ القائمة العامة: ' + (e.message || e.code || 'خطأ'));
+                return false;
+            } finally {
+                window._publicSetlistsSaving = false;
+                if (window.renderSetlists) window.renderSetlists();
+            }
+        };
+        // نسخ قائمة عامة إلى قوائمي الشخصية
+        window.copySetlistToPersonal = function (listId) {
+            const list = window.findSetlist(listId);
+            if (!list) return;
+            const copy = { id: window.generateId(), name: list.name, songs: (list.songs || []).slice(), updatedAt: Date.now() };
+            window.state.setlists.push(copy);
+            window.state.expandedSetlists[copy.id] = true;
+            if (window.syncCloudData) window.syncCloudData();
+            if (window.renderSetlists) window.renderSetlists();
+            window.showSaveStatus('تم نسخ القائمة إلى قوائمك الشخصية ✅');
+        };
+        // نشر نسخة من قائمة شخصية كقائمة عامة (للأدمن) — الترانيم الموجودة في المكتبة الأساسية بس
+        window.publishSetlist = async function (listId) {
+            if (!window.isAdmin()) return;
+            const list = (window.state.setlists || []).find(l => l.id === listId);
+            if (!list) return;
+            const baseIds = new Set(window.state.baseLibrary.map(b => b.id));
+            const keep = (list.songs || []).filter(id => baseIds.has(id));
+            const skipped = (list.songs || []).length - keep.length;
+            if (!keep.length) return window.uiAlert('القائمة دي مفيهاش ترانيم من المكتبة الأساسية. القوائم العامة لازم ترانيمها تكون في المكتبة الأساسية عشان تظهر للجميع.');
+            const msg = 'هتتنشر نسخة من "' + list.name + '" كقائمة عامة تظهر لكل المستخدمين.' +
+                (skipped ? '\n\nملحوظة: ' + skipped + ' ترنيمة مش في المكتبة الأساسية مش هتتضاف.' : '');
+            if (!(await window.uiConfirm(msg))) return;
+            const pub = { id: window.generateId(), name: list.name, songs: keep, updatedAt: Date.now(), createdBy: window.activeAccount };
+            window.state.publicSetlists.push(pub);
+            window.state.expandedSetlists[pub.id] = true;
+            if (window.renderSetlists) window.renderSetlists();
+            await window.syncPublicSetlists();
+        };
+
         // تفاصيل تعديل الكود والأزرار الخاصة بالقوائم ووظائف التطبيق
         window.renderSetlists = function () {
             window.safeDOM(() => {
                 const container = document.getElementById('setlistsList');
                 if (!container) return;
                 container.innerHTML = '';
-                if (state.setlists.length === 0) {
+                const pubLists = state.publicSetlists || [];
+                const admin = window.isAdmin();
+                if (state.setlists.length === 0 && pubLists.length === 0) {
                     container.innerHTML = '<div style="text-align:center; padding: 40px; color:#aaa;"><i data-lucide="list" style="width:48px;height:48px;opacity:0.5;margin-bottom:10px;"></i><br>لا توجد قوائم خدمة.</div>';
                     if (window.lucide) window.lucide.createIcons();
                     return;
                 }
-
-                state.setlists.forEach(list => {
-                    const item = document.createElement('div');
-                    item.className = 'list-item';
-                    item.style.flexDirection = 'column'; item.style.alignItems = 'stretch';
-
-                    let songsHtml = '';
-                    let displayNum = 1;
-                    let validSongCount = 0;
-                    list.songs.forEach((songId, idx) => {
-                        const song = state.library.find(s => s.id === songId) || state.baseLibrary.find(s => s.id === songId);
-                        if (song) {
-                            validSongCount++;
-                            const keyBadge = song.key ? `<span style="font-size:0.8rem; color:var(--primary-color); margin-right:8px; display:inline-block; direction:ltr;">[${escapeHtml(song.key)}]</span>` : '';
-                            songsHtml += `<div 
-                                class="sortable-item"
-                                data-list-id="${escapeHtml(list.id)}"
-                                data-song-idx="${idx}"
-                                data-song-id="${songId}"
-                                style="display:flex; justify-content:space-between; align-items:center; font-size:0.95rem; padding:8px 10px; background:var(--bg-color); border-radius:8px; margin-bottom:5px; transition: opacity 0.2s;"
-                            >
-                                <span style="display:flex; align-items:center; gap:6px;">
-                                    <i data-lucide="grip-vertical" class="grip-handle" style="width:14px; height:14px; opacity:0.4; flex-shrink:0; cursor:grab;"></i>
-                                    <b>${displayNum++}.</b>
-                                    <span style="margin-right:4px;">${escapeHtml(song.title)}</span>${keyBadge}${state.baseLibrary.find(s => s.id === songId) ? '<i data-lucide="shield-check" style="width:14px; color:#ff4757; margin-right:4px;" title="من الأساسية"></i>' : ''}
-                                </span>
-                                <div style="display:flex; gap:4px; align-items:center;">
-                                    ${idx > 0 ? `<button class="btn-icon" style="padding:4px; color:var(--primary-color); box-shadow:none; background:transparent;" onclick="event.stopPropagation(); window.moveSongUpInSetlist(${jsArg(list.id)}, ${idx})"><i data-lucide="chevron-up" style="width:16px;"></i></button>` : `<div style="width:24px;"></div>`}
-                                    ${idx < list.songs.length - 1 ? `<button class="btn-icon" style="padding:4px; color:var(--primary-color); box-shadow:none; background:transparent;" onclick="event.stopPropagation(); window.moveSongDownInSetlist(${jsArg(list.id)}, ${idx})"><i data-lucide="chevron-down" style="width:16px;"></i></button>` : `<div style="width:24px;"></div>`}
-                                    <button class="btn-icon btn-danger" style="padding:4px; box-shadow:none; background:transparent; margin-left: 8px;" onclick="removeSongFromSetlist(${jsArg(list.id)}, ${jsArg(songId)})"><i data-lucide="x" style="width:16px;"></i></button>
-                                </div>
-                            </div>`;
-                        }
-                    });
-
-                    let options = `<option value="">+ أضف ترنيمة للقائمة...</option>`;
-                    const allSongs = [...state.library, ...state.baseLibrary.filter(b => !state.library.some(p => p.id === b.id))].sort((a, b) => a.title.localeCompare(b.title, 'ar'));
-                    allSongs.forEach(s => {
-                        if (!list.songs.includes(s.id)) {
-                            const keyStr = s.key ? ` [${escapeHtml(s.key)}]` : '';
-                            options += `<option value="${escapeHtml(s.id)}">${escapeHtml(s.title)}${keyStr}</option>`;
-                        }
-                    });
-
-                    const isExpanded = state.expandedSetlists[list.id];
-                    const chevronIcon = isExpanded ? 'chevron-up' : 'chevron-down';
-                    const contentDisplay = isExpanded ? 'block' : 'none';
-
-                    item.innerHTML = `
-                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: ${isExpanded ? '15px' : '0'}; border-bottom: ${isExpanded ? '1px solid var(--bg-color)' : 'none'}; padding-bottom:${isExpanded ? '10px' : '0'};">
-                            <strong onclick="toggleSetlist(${jsArg(list.id)})" style="cursor:pointer; color:var(--primary-color); font-size:1.2rem; display:flex; align-items:center; gap:8px; flex:1;">
-                                <i data-lucide="${chevronIcon}" style="width:20px; transition: transform 0.3s;"></i>
-                                <i data-lucide="bookmark"></i> ${escapeHtml(list.name)} 
-                                <span style="font-size:0.8rem; background:var(--bg-color); padding:2px 8px; border-radius:10px;">${validSongCount}</span>
-                            </strong>
-                            <div style="display:flex; gap:8px;">
-                                ${state.setlists.indexOf(list) > 0 ? `<button class="btn-primary btn-icon" style="width: 32px; height: 32px; padding: 0; display: flex; align-items: center; justify-content: center; border-radius: 50%; box-shadow: 0 4px 10px rgba(0,0,0,0.15);" onclick="event.stopPropagation(); window.moveSetlistUp(${jsArg(list.id)})"><i data-lucide="arrow-up" style="width:16px;"></i></button>` : ''}
-                                ${state.setlists.indexOf(list) < state.setlists.length - 1 ? `<button class="btn-primary btn-icon" style="width: 32px; height: 32px; padding: 0; display: flex; align-items: center; justify-content: center; border-radius: 50%; box-shadow: 0 4px 10px rgba(0,0,0,0.15);" onclick="event.stopPropagation(); window.moveSetlistDown(${jsArg(list.id)})"><i data-lucide="arrow-down" style="width:16px;"></i></button>` : ''}
-                                <button class="btn-solid-primary" style="padding: 6px 15px; font-size:0.8rem;" onclick="event.stopPropagation(); playSetlist(${jsArg(list.id)})"><i data-lucide="play" style="width:14px;"></i> عزف القائمة</button>
-                                <button class="btn-primary btn-icon" style="padding: 6px;" onclick="event.stopPropagation(); downloadSetlistPDF(${jsArg(list.id)})" title="تنزيل القائمة كلها كملف PDF"><i data-lucide="file-down" style="width:14px;"></i></button>
-                            <button class="btn-success btn-icon" style="padding: 6px;" onclick="event.stopPropagation(); shareSetlist(${jsArg(list.id)})" title="مشاركة القائمة بطريقة ذكية عبر رابط"><i data-lucide="share-2" style="width:14px;"></i></button>
-                                <button class="btn-danger btn-icon" style="padding: 6px;" onclick="event.stopPropagation(); deleteSetlist(${jsArg(list.id)})"><i data-lucide="trash" style="width:14px;"></i></button>
-                            </div>
-                        </div>
-                        <div style="display: ${contentDisplay};">
-                            <div style="display:flex; flex-direction:column;">
-                            <div id="songsList_${list.id}" style="margin-bottom:15px; max-height:350px; overflow-y:auto; padding-bottom:4px;">${songsHtml || '<div style="color:#aaa; font-size:0.9rem; text-align:center;">القائمة فارغة – أضف ترنيمة من القائمة أدناه</div>'}</div>
-                            <select onchange="addSongToSetlist(${jsArg(list.id)}, this.value); this.value='';" style="padding: 10px; font-size:0.9rem; font-weight:bold; cursor:pointer;">
-                                ${options}
-                            </select>
-                        </div>
-                    `;
-                    container.appendChild(item);
-
-                    // Initialize Sortable for this list
-                    if (isExpanded) {
-                        const listEl = document.getElementById(`songsList_${list.id}`);
-                        if (listEl && window.Sortable) {
-                            new Sortable(listEl, {
-                                animation: 150,
-                                handle: '.grip-handle',
-                                ghostClass: 'sortable-ghost',
-                                onEnd: function (evt) {
-                                    const oldIndex = evt.oldIndex;
-                                    const newIndex = evt.newIndex;
-                                    if (oldIndex === newIndex) return;
-
-                                    const targetList = state.setlists.find(l => l.id === list.id);
-                                    if (targetList) {
-                                        // Rebuild the songs array based on DOM order
-                                        const children = Array.from(evt.to.querySelectorAll('.sortable-item'));
-                                        const visibleIds = children.map(child => child.dataset.songId);
-                                        
-                                        // Extract IDs that are not currently in the DOM (missing songs)
-                                        // to preserve them in the list if needed
-                                        const hiddenIds = targetList.songs.filter(id => !visibleIds.includes(id));
-                                        
-                                        // Update the state: visible ones in their new order, then hidden ones
-                                        targetList.songs = [...visibleIds, ...hiddenIds];
-                                        
-                                        if (window.syncCloudData) window.syncCloudData();
-                                        // Use a small timeout to let Sortable finish its DOM manipulation 
-                                        // before we potentially wipe and recreate the DOM
-                                        setTimeout(() => {
-                                            if (window.renderSetlists) window.renderSetlists();
-                                        }, 50);
-                                    }
-                                }
-                            });
-                        }
-                    }
-                });
+                const heading = (icon, text, sub) => {
+                    const h = document.createElement('div');
+                    h.className = 'setlist-section-title';
+                    h.innerHTML = `<i data-lucide="${icon}" style="width:16px;"></i> ${text}${sub ? ` <small>${sub}</small>` : ''}`;
+                    container.appendChild(h);
+                };
+                if (pubLists.length) {
+                    heading('globe', 'قوائم عامة', 'بتظهر لكل المستخدمين');
+                    pubLists.forEach(list => container.appendChild(window.buildSetlistItem(list, 'public')));
+                }
+                if (state.setlists.length) {
+                    if (pubLists.length) heading('lock', 'قوائمي الشخصية', 'بتظهر لي أنا فقط');
+                    state.setlists.forEach(list => container.appendChild(window.buildSetlistItem(list, 'personal')));
+                } else if (pubLists.length) {
+                    heading('lock', 'قوائمي الشخصية', 'بتظهر لي أنا فقط');
+                    const e = document.createElement('div');
+                    e.style.cssText = 'text-align:center; padding:18px; color:#aaa; font-size:0.9rem;';
+                    e.textContent = 'لسه معندكش قوائم شخصية — اعمل واحدة من فوق، أو انسخ قائمة عامة.';
+                    container.appendChild(e);
+                }
                 if (window.lucide) window.lucide.createIcons();
             });
-        }
+        };
+
+        window.buildSetlistItem = function (list, scope) {
+            const isPub = scope === 'public';
+            const admin = window.isAdmin();
+            const canEdit = !isPub || admin;
+            const arr = isPub ? state.publicSetlists : state.setlists;
+            const arrIdx = arr.indexOf(list);
+            const item = document.createElement('div');
+            item.className = 'list-item' + (isPub ? ' setlist-public' : '');
+            item.style.flexDirection = 'column'; item.style.alignItems = 'stretch';
+            // ترانيم القوائم العامة بتتحل من المكتبة الأساسية فقط (عشان تبقى نفسها عند الكل)
+            const resolve = (id) => isPub ? state.baseLibrary.find(s => s.id === id) : (state.library.find(s => s.id === id) || state.baseLibrary.find(s => s.id === id));
+
+            let songsHtml = '';
+            let displayNum = 1;
+            let validSongCount = 0;
+            list.songs.forEach((songId, idx) => {
+                const song = resolve(songId);
+                if (song) {
+                    validSongCount++;
+                    const keyBadge = song.key ? `<span style="font-size:0.8rem; color:var(--primary-color); margin-right:8px; display:inline-block; direction:ltr;">[${escapeHtml(song.key)}]</span>` : '';
+                    songsHtml += `<div 
+                        class="sortable-item"
+                        data-list-id="${escapeHtml(list.id)}"
+                        data-song-idx="${idx}"
+                        data-song-id="${escapeHtml(songId)}"
+                        style="display:flex; justify-content:space-between; align-items:center; font-size:0.95rem; padding:8px 10px; background:var(--bg-color); border-radius:8px; margin-bottom:5px; transition: opacity 0.2s;"
+                    >
+                        <span style="display:flex; align-items:center; gap:6px;">
+                            ${canEdit ? `<i data-lucide="grip-vertical" class="grip-handle" style="width:14px; height:14px; opacity:0.4; flex-shrink:0; cursor:grab;"></i>` : ''}
+                            <b>${displayNum++}.</b>
+                            <span style="margin-right:4px;">${escapeHtml(song.title)}</span>${keyBadge}${state.baseLibrary.find(s => s.id === songId) ? '<i data-lucide="shield-check" style="width:14px; color:#ff4757; margin-right:4px;" title="من الأساسية"></i>' : ''}
+                        </span>
+                        ${canEdit ? `<div style="display:flex; gap:4px; align-items:center;">
+                            ${idx > 0 ? `<button class="btn-icon" style="padding:4px; color:var(--primary-color); box-shadow:none; background:transparent;" onclick="event.stopPropagation(); window.moveSongUpInSetlist(${jsArg(list.id)}, ${idx})"><i data-lucide="chevron-up" style="width:16px;"></i></button>` : `<div style="width:24px;"></div>`}
+                            ${idx < list.songs.length - 1 ? `<button class="btn-icon" style="padding:4px; color:var(--primary-color); box-shadow:none; background:transparent;" onclick="event.stopPropagation(); window.moveSongDownInSetlist(${jsArg(list.id)}, ${idx})"><i data-lucide="chevron-down" style="width:16px;"></i></button>` : `<div style="width:24px;"></div>`}
+                            <button class="btn-icon btn-danger" style="padding:4px; box-shadow:none; background:transparent; margin-left: 8px;" onclick="removeSongFromSetlist(${jsArg(list.id)}, ${jsArg(songId)})"><i data-lucide="x" style="width:16px;"></i></button>
+                        </div>` : ''}
+                    </div>`;
+                }
+            });
+
+            let options = '';
+            if (canEdit) {
+                options = `<option value="">+ أضف ترنيمة للقائمة${isPub ? ' (من المكتبة الأساسية)' : ''}...</option>`;
+                const pool = isPub ? state.baseLibrary.slice() : [...state.library, ...state.baseLibrary.filter(b => !state.library.some(p => p.id === b.id))];
+                pool.sort((a, b) => (a.title || '').localeCompare(b.title || '', 'ar')).forEach(s => {
+                    if (!list.songs.includes(s.id)) {
+                        const keyStr = s.key ? ` [${escapeHtml(s.key)}]` : '';
+                        options += `<option value="${escapeHtml(s.id)}">${escapeHtml(s.title)}${keyStr}</option>`;
+                    }
+                });
+            }
+
+            const isExpanded = state.expandedSetlists[list.id];
+            const chevronIcon = isExpanded ? 'chevron-up' : 'chevron-down';
+            const contentDisplay = isExpanded ? 'block' : 'none';
+            const arrowBtn = (dir, fn) => `<button class="btn-primary btn-icon" style="width: 32px; height: 32px; padding: 0; display: flex; align-items: center; justify-content: center; border-radius: 50%; box-shadow: 0 4px 10px rgba(0,0,0,0.15);" onclick="event.stopPropagation(); window.${fn}(${jsArg(list.id)})"><i data-lucide="arrow-${dir}" style="width:16px;"></i></button>`;
+            const badge = isPub ? `<span class="setlist-public-badge" title="قائمة عامة بتظهر لكل المستخدمين"><i data-lucide="globe" style="width:12px;height:12px;"></i> عامة</span>` : '';
+
+            item.innerHTML = `
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: ${isExpanded ? '15px' : '0'}; border-bottom: ${isExpanded ? '1px solid var(--bg-color)' : 'none'}; padding-bottom:${isExpanded ? '10px' : '0'}; gap:8px; flex-wrap:wrap;">
+                    <strong onclick="toggleSetlist(${jsArg(list.id)})" style="cursor:pointer; color:var(--primary-color); font-size:1.2rem; display:flex; align-items:center; gap:8px; flex:1; min-width:150px;">
+                        <i data-lucide="${chevronIcon}" style="width:20px; transition: transform 0.3s;"></i>
+                        <i data-lucide="bookmark"></i> ${escapeHtml(list.name)} 
+                        <span style="font-size:0.8rem; background:var(--bg-color); padding:2px 8px; border-radius:10px;">${validSongCount}</span>
+                        ${badge}
+                    </strong>
+                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                        ${canEdit && arrIdx > 0 ? arrowBtn('up', 'moveSetlistUp') : ''}
+                        ${canEdit && arrIdx < arr.length - 1 ? arrowBtn('down', 'moveSetlistDown') : ''}
+                        <button class="btn-solid-primary" style="padding: 6px 15px; font-size:0.8rem;" onclick="event.stopPropagation(); playSetlist(${jsArg(list.id)})"><i data-lucide="play" style="width:14px;"></i> عزف القائمة</button>
+                        <button class="btn-primary btn-icon" style="padding: 6px;" onclick="event.stopPropagation(); downloadSetlistPDF(${jsArg(list.id)})" title="تنزيل القائمة كلها كملف PDF"><i data-lucide="file-down" style="width:14px;"></i></button>
+                        <button class="btn-success btn-icon" style="padding: 6px;" onclick="event.stopPropagation(); shareSetlist(${jsArg(list.id)})" title="مشاركة القائمة بطريقة ذكية عبر رابط"><i data-lucide="share-2" style="width:14px;"></i></button>
+                        ${isPub ? `<button class="btn-primary btn-icon" style="padding: 6px;" onclick="event.stopPropagation(); copySetlistToPersonal(${jsArg(list.id)})" title="نسخ القائمة إلى قوائمي الشخصية"><i data-lucide="copy-plus" style="width:14px;"></i></button>` : ''}
+                        ${!isPub && admin ? `<button class="btn-primary btn-icon" style="padding: 6px;" onclick="event.stopPropagation(); publishSetlist(${jsArg(list.id)})" title="نشر نسخة من القائمة كقائمة عامة للجميع"><i data-lucide="globe" style="width:14px;"></i></button>` : ''}
+                        ${canEdit ? `<button class="btn-danger btn-icon" style="padding: 6px;" onclick="event.stopPropagation(); deleteSetlist(${jsArg(list.id)})"><i data-lucide="trash" style="width:14px;"></i></button>` : ''}
+                    </div>
+                </div>
+                <div style="display: ${contentDisplay};">
+                    <div style="display:flex; flex-direction:column;">
+                    <div id="songsList_${list.id}" style="margin-bottom:${canEdit ? '15px' : '0'}; max-height:350px; overflow-y:auto; padding-bottom:4px;">${songsHtml || `<div style="color:#aaa; font-size:0.9rem; text-align:center;">${canEdit ? 'القائمة فارغة – أضف ترنيمة من القائمة أدناه' : 'القائمة فارغة'}</div>`}</div>
+                    ${canEdit ? `<select onchange="addSongToSetlist(${jsArg(list.id)}, this.value); this.value='';" style="padding: 10px; font-size:0.9rem; font-weight:bold; cursor:pointer;">
+                        ${options}
+                    </select>` : ''}
+                    </div>
+                </div>
+            `;
+
+            // السحب والإفلات لترتيب الترانيم (لو مسموح بالتعديل)
+            if (isExpanded && canEdit) {
+                setTimeout(() => {
+                    const listEl = document.getElementById(`songsList_${list.id}`);
+                    if (listEl && window.Sortable) {
+                        new Sortable(listEl, {
+                            animation: 150,
+                            handle: '.grip-handle',
+                            ghostClass: 'sortable-ghost',
+                            onEnd: function (evt) {
+                                if (evt.oldIndex === evt.newIndex) return;
+                                const targetList = window.findSetlist(list.id);
+                                if (targetList && window.canEditSetlist(targetList)) {
+                                    const children = Array.from(evt.to.querySelectorAll('.sortable-item'));
+                                    const visibleIds = children.map(child => child.dataset.songId);
+                                    const hiddenIds = targetList.songs.filter(id => !visibleIds.includes(id));
+                                    targetList.songs = [...visibleIds, ...hiddenIds];
+                                    window.persistSetlist(targetList);
+                                    setTimeout(() => { if (window.renderSetlists) window.renderSetlists(); }, 50);
+                                }
+                            }
+                        });
+                    }
+                }, 0);
+            }
+            return item;
+        };
 
         window.createNewSetlist = function createNewSetlist() {
             const el = document.getElementById('newSetlistName');
@@ -4265,20 +4444,42 @@
             const name = el.value.trim();
             if (!name) return;
             const newId = window.generateId();
-            const newList = { id: newId, name: name, songs: [] };
+            const scopeEl = document.getElementById('newSetlistScope');
+            const wantPublic = !!(scopeEl && scopeEl.value === 'public' && window.isAdmin());
+            const newList = { id: newId, name: name, songs: [], updatedAt: Date.now() };
             // Ensure we reference the global state object
             if (!window.state) window.state = {};
             if (!window.state.setlists) window.state.setlists = [];
-            window.state.setlists.push(newList);
+            if (!window.state.publicSetlists) window.state.publicSetlists = [];
+            if (wantPublic) { newList.createdBy = window.activeAccount; window.state.publicSetlists.push(newList); }
+            else window.state.setlists.push(newList);
             if (!window.state.expandedSetlists) window.state.expandedSetlists = {};
             window.state.expandedSetlists[newId] = true;
             el.value = '';
-            if (window.syncCloudData) window.syncCloudData();
+            if (wantPublic) window.syncPublicSetlists();
+            else if (window.syncCloudData) window.syncCloudData();
             if (window.renderSetlists) window.renderSetlists();
-            window.showSaveStatus("تم إنشاء قائمة الخدمة بنجاح ✅");
+            window.showSaveStatus(wantPublic ? "تم إنشاء قائمة عامة تظهر للجميع ✅" : "تم إنشاء قائمة الخدمة بنجاح ✅");
         };
 
         function deleteSetlist(id) {
+            const pubIdx = (state.publicSetlists || []).findIndex(l => l.id === id);
+            if (pubIdx > -1) {
+                if (!window.isAdmin()) return;
+                const plist = state.publicSetlists[pubIdx];
+                state.publicSetlists.splice(pubIdx, 1);
+                state.publicSetlistTombs[id] = Date.now();
+                window.syncPublicSetlists();
+                if (window.renderSetlists) window.renderSetlists();
+                window.showUndoToast('تم حذف القائمة العامة "' + (plist.name || '') + '" (الترانيم نفسها لم تُحذف)', function () {
+                    plist.updatedAt = Date.now();
+                    state.publicSetlists.splice(Math.min(pubIdx, state.publicSetlists.length), 0, plist);
+                    window.syncPublicSetlists();
+                    if (window.renderSetlists) window.renderSetlists();
+                    window.showSaveStatus('تم استرجاع القائمة ✅');
+                });
+                return;
+            }
             const idx = state.setlists.findIndex(l => l.id === id);
             if (idx < 0) return;
             const list = state.setlists[idx];
@@ -4295,46 +4496,38 @@
             });
         }
 
-        window.moveSetlistUp = function (id) {
-            const idx = state.setlists.findIndex(l => l.id === id);
-            if (idx > 0) {
-                const temp = state.setlists[idx];
-                state.setlists[idx] = state.setlists[idx - 1];
-                state.setlists[idx - 1] = temp;
-                if (window.syncCloudData) window.syncCloudData();
-                if (window.renderSetlists) window.renderSetlists();
-            }
+        window._moveSetlist = function (id, dir) {
+            const pub = (state.publicSetlists || []).some(l => l.id === id);
+            if (pub && !window.isAdmin()) return;
+            const arr = pub ? state.publicSetlists : state.setlists;
+            const idx = arr.findIndex(l => l.id === id);
+            const to = idx + dir;
+            if (idx < 0 || to < 0 || to >= arr.length) return;
+            const temp = arr[idx]; arr[idx] = arr[to]; arr[to] = temp;
+            if (pub) window.syncPublicSetlists(); else if (window.syncCloudData) window.syncCloudData();
+            if (window.renderSetlists) window.renderSetlists();
         };
-
-        window.moveSetlistDown = function (id) {
-            const idx = state.setlists.findIndex(l => l.id === id);
-            if (idx > -1 && idx < state.setlists.length - 1) {
-                const temp = state.setlists[idx];
-                state.setlists[idx] = state.setlists[idx + 1];
-                state.setlists[idx + 1] = temp;
-                if (window.syncCloudData) window.syncCloudData();
-                if (window.renderSetlists) window.renderSetlists();
-            }
-        };
+        window.moveSetlistUp = function (id) { window._moveSetlist(id, -1); };
+        window.moveSetlistDown = function (id) { window._moveSetlist(id, 1); };
 
         window.moveSongUpInSetlist = function (listId, songIdx) {
-            const list = state.setlists.find(l => l.id === listId);
-            if (list && songIdx > 0) {
+            const list = window.findSetlist(listId);
+            if (list && window.canEditSetlist(list) && songIdx > 0) {
                 const temp = list.songs[songIdx];
                 list.songs[songIdx] = list.songs[songIdx - 1];
                 list.songs[songIdx - 1] = temp;
-                if (window.syncCloudData) window.syncCloudData();
+                window.persistSetlist(list);
                 if (window.renderSetlists) window.renderSetlists();
             }
         };
 
         window.moveSongDownInSetlist = function (listId, songIdx) {
-            const list = state.setlists.find(l => l.id === listId);
-            if (list && songIdx > -1 && songIdx < list.songs.length - 1) {
+            const list = window.findSetlist(listId);
+            if (list && window.canEditSetlist(list) && songIdx > -1 && songIdx < list.songs.length - 1) {
                 const temp = list.songs[songIdx];
                 list.songs[songIdx] = list.songs[songIdx + 1];
                 list.songs[songIdx + 1] = temp;
-                if (window.syncCloudData) window.syncCloudData();
+                window.persistSetlist(list);
                 if (window.renderSetlists) window.renderSetlists();
             }
         };
@@ -4348,19 +4541,23 @@
 
         function addSongToSetlist(listId, songId) {
             if (!songId) return;
-            const list = state.setlists.find(l => l.id === listId);
-            if (list && !list.songs.includes(songId)) {
+            const list = window.findSetlist(listId);
+            if (list && window.canEditSetlist(list) && !list.songs.includes(songId)) {
+                // القائمة العامة: الترنيمة لازم تكون من المكتبة الأساسية
+                if (window.isPublicSetlist(list) && !state.baseLibrary.some(b => b.id === songId)) {
+                    return window.uiAlert('القوائم العامة ترانيمها لازم تكون من المكتبة الأساسية عشان تظهر للجميع.');
+                }
                 list.songs.push(songId);
-                if (window.syncCloudData) window.syncCloudData();
+                window.persistSetlist(list);
                 if (window.renderSetlists) window.renderSetlists();
             }
         }
 
         function removeSongFromSetlist(listId, songId) {
-            const list = state.setlists.find(l => l.id === listId);
-            if (list) {
+            const list = window.findSetlist(listId);
+            if (list && window.canEditSetlist(list)) {
                 list.songs = list.songs.filter(id => id !== songId);
-                if (window.syncCloudData) window.syncCloudData();
+                window.persistSetlist(list);
                 if (window.renderSetlists) window.renderSetlists();
             }
         }
@@ -4371,11 +4568,15 @@
             if (!container || !modal) return;
             container.innerHTML = '';
 
-            if (state.setlists.length === 0) {
+            const modalLists = state.setlists.slice();
+            if (window.isAdmin()) (state.publicSetlists || []).forEach(l => modalLists.push(l));
+            if (modalLists.length === 0) {
                 container.innerHTML = '<div style="text-align:center; padding: 20px; color:#aaa;">لا توجد قوائم خدمة حالياً. قم بإنشاء قائمة أولاً من تبويب قوائم الخدمة.</div>';
             } else {
-                state.setlists.forEach(list => {
-                    const isAlreadyAdded = list.songs.includes(songId);
+                modalLists.forEach(list => {
+                    const isPubL = window.isPublicSetlist(list);
+                    const notBase = isPubL && !state.baseLibrary.some(b => b.id === songId);
+                    const isAlreadyAdded = list.songs.includes(songId) || notBase;
                     const btn = document.createElement('button');
                     btn.className = isAlreadyAdded ? 'btn-secondary' : 'btn-primary';
                     btn.style.cssText = 'width: 100%; justify-content: space-between; padding: 12px 20px; text-align: right; box-shadow: none; border: 1px solid var(--shadow-dark); background: var(--bg-color); border-radius: 12px; margin-bottom: 5px;';
@@ -4385,9 +4586,9 @@
                     btn.innerHTML = `
                         <span style="font-weight: bold; font-family: inherit;">
                             <i data-lucide="bookmark" style="width: 18px; display: inline-block; vertical-align: middle; margin-left: 5px;"></i> 
-                            ${escapeHtml(list.name)}
+                            ${escapeHtml(list.name)}${isPubL ? ' <span class="setlist-public-badge"><i data-lucide="globe" style="width:12px;height:12px;"></i> عامة</span>' : ''}
                         </span>
-                        ${isAlreadyAdded ? '<span style="font-size: 0.8rem; color: #636e72;"><i data-lucide="check" style="width: 14px; margin-left: 3px;"></i> مضافة</span>' : '<i data-lucide="plus-circle" style="width: 18px; color: var(--primary-color);"></i>'}
+                        ${notBase ? '<span style="font-size: 0.8rem; color: #636e72;">للأساسية فقط</span>' : isAlreadyAdded ? '<span style="font-size: 0.8rem; color: #636e72;"><i data-lucide="check" style="width: 14px; margin-left: 3px;"></i> مضافة</span>' : '<i data-lucide="plus-circle" style="width: 18px; color: var(--primary-color);"></i>'}
                     `;
 
                     if (!isAlreadyAdded) {
@@ -4408,10 +4609,10 @@
 
         window.confirmAddToSetlist = function (listId, songId) {
             if (!songId) return;
-            const list = state.setlists.find(l => l.id === listId);
-            if (list && !list.songs.includes(songId)) {
+            const list = window.findSetlist(listId);
+            if (list && window.canEditSetlist(list) && !list.songs.includes(songId)) {
                 list.songs.push(songId);
-                if (window.syncCloudData) window.syncCloudData();
+                window.persistSetlist(list);
                 if (window.renderSetlists) window.renderSetlists();
                 if (window.showSaveStatus) window.showSaveStatus(`تم إضافة الترنيمة إلى "${list.name}" بنجاح 📋`);
                 closeAddToSetlistModal();
@@ -4571,7 +4772,7 @@
         }
 
         function playSetlist(listId) {
-            const list = state.setlists.find(l => l.id === listId);
+            const list = window.findSetlist(listId);
             if (!list || list.songs.length === 0) { window.uiAlert("القائمة فارغة!"); return; }
 
             // Filter to only songs that actually exist in either library
@@ -5878,7 +6079,7 @@
                 console.warn('Share aborted: No active account or DB not connected.', { activeAccount: window.activeAccount, db: !!window.db });
                 return window.uiAlert('يجب تسجيل الدخول لاستخدام ميزة المشاركة الذكية.');
             }
-            const list = state.setlists.find(l => l.id === listId);
+            const list = window.findSetlist(listId);
             if (!list || list.songs.length === 0) return window.uiAlert('لا يمكن مشاركة قائمة فارغة.');
 
             if (window.showSaveStatus) window.showSaveStatus("جاري تحضير الرابط...");
@@ -6535,7 +6736,7 @@
     /* ---------- 7) PDF لقائمة كاملة ---------- */
     window.downloadSetlistPDF = async function (listId) {
         const st = window.state;
-        const list = st.setlists.find((l) => l.id === listId);
+        const list = window.findSetlist(listId);
         if (!list || !list.songs.length) return window.uiAlert('القائمة فارغة!');
         if (typeof html2canvas === 'undefined' || !window.jspdf) return window.uiAlert('تعذر تحميل مكتبة PDF. يرجى التأكد من اتصالك بالإنترنت.');
         const songs = list.songs.map((id) => st.library.find((s) => s.id === id) || st.baseLibrary.find((s) => s.id === id)).filter(Boolean);
