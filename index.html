@@ -1772,6 +1772,26 @@
         .list-item.setlist-public { border-right: 4px solid #a6d8d1; }
         [data-theme="dark"] .list-item.setlist-public { border-right-color: #3d6b66; }
 
+
+        /* ===== نبضة مرئية بالـ BPM (اختيارية - وضع العزف فقط) ===== */
+        .perf-pulse { display: none; }
+        body.performance-mode.perf-pulse-on .perf-pulse {
+            display: flex; align-items: center; gap: 8px; direction: ltr;
+            position: fixed; top: 14px; left: 16px; z-index: 9000; pointer-events: none;
+        }
+        @supports (padding: max(0px)) {
+            body.performance-mode.perf-pulse-on .perf-pulse {
+                top: max(14px, calc(env(safe-area-inset-top) + 8px));
+                left: max(16px, calc(env(safe-area-inset-left) + 8px));
+            }
+        }
+        .perf-pulse-dot { position: relative; width: 14px; height: 14px; border-radius: 50%; background: var(--perf-head); animation: perfPulseDot var(--pulse-dur, 1s) ease-out infinite; }
+        .perf-pulse-dot::after { content: ''; position: absolute; inset: -2px; border-radius: 50%; border: 2px solid var(--perf-head); animation: perfPulseRing var(--pulse-dur, 1s) ease-out infinite; }
+        .perf-pulse-bpm { font-size: 0.8rem; font-weight: bold; color: var(--perf-muted); font-family: sans-serif; }
+        @keyframes perfPulseDot { 0% { transform: scale(1.2); opacity: 1; } 55% { transform: scale(0.85); opacity: 0.35; } 100% { transform: scale(0.85); opacity: 0.35; } }
+        @keyframes perfPulseRing { 0% { transform: scale(1); opacity: 0.65; } 70%, 100% { transform: scale(2.4); opacity: 0; } }
+        .perf-controls #btnPerfPulse.active { background: var(--perf-warn) !important; color: var(--perf-warn-text) !important; }
+
         /* ================= إصلاحات الموبايل والتابلت ================= */
         /* ملاءمة الترنيمة لعرض الشاشة: --fit-scale يتحدد تلقائياً من الجافاسكربت */
         .line { font-size: calc(var(--preview-font-size) * var(--fit-scale, 1)); }
@@ -3251,6 +3271,7 @@
         </div>
 
         <!-- شريط التحكم العائم في وضع العزف -->
+        <div class="perf-pulse" id="perfPulse" aria-hidden="true"><span class="perf-pulse-dot"></span><span class="perf-pulse-bpm" id="perfPulseBpm"></span></div>
         <div class="perf-controls" id="perfControls">
             <button class="btn-danger" onclick="togglePerformanceMode(false)" title="خروج من وضع العزف"><i
                     data-lucide="x"></i> <span class="perf-hide-mobile">خروج</span></button>
@@ -3271,6 +3292,10 @@
             <button id="btnPerfNotes" onclick="cycleNotesView()" title="الملحوظات: مفتوحة / مختصرة / مخفية"
                 style="background: var(--perf-btn-bg); color: var(--perf-bar-text); border: none; padding: 8px 10px; border-radius: 8px; cursor: pointer; display:flex; align-items:center; gap:6px;"><i
                     data-lucide="sticky-note"></i> <span id="perfNotesLabel" class="perf-hide-mobile">ملحوظات</span></button>
+
+            <button id="btnPerfPulse" onclick="togglePerfPulse()" aria-pressed="false" title="نبضة مرئية هادئة على سرعة الترنيمة (BPM) — اختيارية"
+                style="background: var(--perf-btn-bg); color: var(--perf-bar-text); border: none; padding: 8px 10px; border-radius: 8px; cursor: pointer; display:flex; align-items:center; gap:6px;"><i
+                    data-lucide="activity"></i> <span class="perf-hide-mobile">نبضة</span></button>
 
             <div id="setlistControlsContainer" style="display:none; align-items: center; gap: 10px;">
                 <div class="perf-divider" style="width: 1px; height: 30px; background: rgba(255,255,255,0.2); margin: 0 5px;"></div>
@@ -4684,6 +4709,50 @@
             }
         }
 
+        // ===== نبضة BPM المرئية: مقفولة افتراضياً، المستخدم يشغلها من شريط وضع العزف =====
+        window.PERF_PULSE_KEY = 'taraneem_perf_pulse';
+        window.pulseEnabled = function () {
+            try { return localStorage.getItem(window.PERF_PULSE_KEY) === '1'; } catch (e) { return false; }
+        };
+        window.currentSongBpm = function () {
+            const t = document.getElementById('tempo');
+            const n = parseInt(t && t.value, 10);
+            return (n >= 30 && n <= 300) ? n : 0;
+        };
+        window.updatePerfPulse = function () {
+            const body = document.body;
+            const on = window.pulseEnabled();
+            const btn = document.getElementById('btnPerfPulse');
+            if (btn) { btn.classList.toggle('active', on); btn.setAttribute('aria-pressed', on ? 'true' : 'false'); }
+            const bpm = window.currentSongBpm();
+            const show = on && bpm > 0 && body.classList.contains('performance-mode');
+            body.classList.toggle('perf-pulse-on', show);
+            const el = document.getElementById('perfPulse');
+            if (!el || !show) return;
+            // فوق 180 BPM بنوميض كل نبضتين عشان الوميض يفضل هادي
+            const beat = bpm > 180 ? bpm / 2 : bpm;
+            const dur = (60 / beat).toFixed(3) + 's';
+            if (el.dataset.dur !== dur) {
+                el.dataset.dur = dur;
+                el.style.setProperty('--pulse-dur', dur);
+                const dot = el.querySelector('.perf-pulse-dot');
+                if (dot) { dot.style.animation = 'none'; void dot.offsetWidth; dot.style.animation = ''; }
+            }
+            const lbl = document.getElementById('perfPulseBpm');
+            if (lbl) lbl.textContent = bpm + ' BPM';
+        };
+        window.togglePerfPulse = function () {
+            const next = !window.pulseEnabled();
+            try { localStorage.setItem(window.PERF_PULSE_KEY, next ? '1' : '0'); } catch (e) { }
+            window.updatePerfPulse();
+            if (window.resetPerfControlTimer) window.resetPerfControlTimer();
+            if (window.showSaveStatus) {
+                if (!next) window.showSaveStatus('تم إيقاف النبضة');
+                else if (!window.currentSongBpm()) window.showSaveStatus('تم تشغيل النبضة — الترنيمة دي مفيهاش سرعة (BPM) فمش هتظهر');
+                else window.showSaveStatus('تم تشغيل النبضة 💓');
+            }
+        };
+
         function togglePerformanceMode(activate) {
             const lyricsEl = document.getElementById("lyrics");
             if (!lyricsEl || !lyricsEl.value.trim()) {
@@ -4693,6 +4762,7 @@
             if (activate) {
                 document.body.classList.add('performance-mode');
                 window.scrollTo(0, 0);
+                if (window.updatePerfPulse) window.updatePerfPulse();
                 if (state.activeSetlistSongs.length === 0) {
                     const c = document.getElementById('setlistControlsContainer');
                     if (c) c.style.display = 'none';
@@ -4750,6 +4820,7 @@
 
                 window.showDashboard();
                 document.body.classList.remove('performance-mode');
+                if (window.updatePerfPulse) window.updatePerfPulse();
                 stopAutoScroll();
                 state.activeSetlistSongs = [];
                 applyChords();
@@ -5231,6 +5302,7 @@
             if (perfKeyDisplay) {
                 perfKeyDisplay.innerText = k;
             }
+            if (window.updatePerfPulse) window.updatePerfPulse();
         };
 
         function render() {
@@ -7321,4 +7393,4 @@
     </script>
 </body>
 
-</html>
+</html>
