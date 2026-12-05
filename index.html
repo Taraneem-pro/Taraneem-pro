@@ -1774,23 +1774,28 @@
 
 
         /* ===== نبضة مرئية بالـ BPM (اختيارية - وضع العزف فقط) ===== */
-        .perf-pulse { display: none; }
+        .perf-pulse { display: none; --pulse-color: #ff1f9c; --pulse-glow: rgba(255,31,156,0.7); }
+        [data-theme="dark"] .perf-pulse { --pulse-color: #19ffb0; --pulse-glow: rgba(25,255,176,0.85); }
         body.performance-mode.perf-pulse-on .perf-pulse {
-            display: flex; align-items: center; gap: 8px; direction: ltr;
-            position: fixed; top: 14px; left: 16px; z-index: 9000; pointer-events: none;
+            display: flex; align-items: center; gap: 12px; direction: ltr;
+            position: fixed; z-index: 2147483000; pointer-events: none;
+            top: 34px; left: 34px; padding: 6px 14px 6px 6px;
+            border-radius: 999px; background: var(--perf-bg); border: 1.5px solid var(--pulse-color);
+            box-shadow: 0 0 14px var(--pulse-glow), inset 0 0 8px var(--pulse-glow);
         }
         @supports (padding: max(0px)) {
             body.performance-mode.perf-pulse-on .perf-pulse {
-                top: max(14px, calc(env(safe-area-inset-top) + 8px));
-                left: max(16px, calc(env(safe-area-inset-left) + 8px));
+                top: max(34px, calc(env(safe-area-inset-top) + 26px));
+                left: max(34px, calc(env(safe-area-inset-left) + 26px));
             }
         }
-        .perf-pulse-dot { position: relative; width: 14px; height: 14px; border-radius: 50%; background: var(--perf-head); animation: perfPulseDot var(--pulse-dur, 1s) ease-out infinite; }
-        .perf-pulse-dot::after { content: ''; position: absolute; inset: -2px; border-radius: 50%; border: 2px solid var(--perf-head); animation: perfPulseRing var(--pulse-dur, 1s) ease-out infinite; }
-        .perf-pulse-bpm { font-size: 0.8rem; font-weight: bold; color: var(--perf-muted); font-family: sans-serif; }
-        @keyframes perfPulseDot { 0% { transform: scale(1.2); opacity: 1; } 55% { transform: scale(0.85); opacity: 0.35; } 100% { transform: scale(0.85); opacity: 0.35; } }
-        @keyframes perfPulseRing { 0% { transform: scale(1); opacity: 0.65; } 70%, 100% { transform: scale(2.4); opacity: 0; } }
-        .perf-controls #btnPerfPulse.active { background: var(--perf-warn) !important; color: var(--perf-warn-text) !important; }
+        .perf-pulse-dot { position: relative; flex: none; width: 26px; height: 26px; border-radius: 50%; background: var(--pulse-color); box-shadow: 0 0 16px 4px var(--pulse-glow); animation: perfPulseDot var(--pulse-dur, 1s) ease-out infinite; }
+        .perf-pulse-dot::after { content: ''; position: absolute; inset: -3px; border-radius: 50%; border: 3px solid var(--pulse-color); box-shadow: 0 0 10px var(--pulse-glow); animation: perfPulseRing var(--pulse-dur, 1s) ease-out infinite; }
+        .perf-pulse-bpm { font-size: 1.15rem; font-weight: 800; letter-spacing: .5px; color: var(--pulse-color); text-shadow: 0 0 8px var(--pulse-glow); font-family: sans-serif; }
+        @keyframes perfPulseDot { 0% { transform: scale(1.25); opacity: 1; filter: brightness(1.25); } 60%, 100% { transform: scale(0.8); opacity: 0.8; filter: none; } }
+        @keyframes perfPulseRing { 0% { transform: scale(1); opacity: 0.9; } 70%, 100% { transform: scale(1.9); opacity: 0; } }
+        .perf-controls #btnPerfPulse.active { background: #ff1f9c !important; color: #fff !important; box-shadow: 0 0 10px rgba(255,31,156,0.7); }
+        [data-theme="dark"] .perf-controls #btnPerfPulse.active { background: #19ffb0 !important; color: #06251a !important; box-shadow: 0 0 10px rgba(25,255,176,0.8); }
 
         /* ================= إصلاحات الموبايل والتابلت ================= */
         /* ملاءمة الترنيمة لعرض الشاشة: --fit-scale يتحدد تلقائياً من الجافاسكربت */
@@ -4728,6 +4733,7 @@
             const show = on && bpm > 0 && body.classList.contains('performance-mode');
             body.classList.toggle('perf-pulse-on', show);
             const el = document.getElementById('perfPulse');
+            if (el && el.parentNode !== document.body) document.body.appendChild(el);
             if (!el || !show) return;
             // فوق 180 BPM بنوميض كل نبضتين عشان الوميض يفضل هادي
             const beat = bpm > 180 ? bpm / 2 : bpm;
