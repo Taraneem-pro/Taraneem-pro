@@ -1952,6 +1952,25 @@
         };
 
         // أرقام أسطر ثابتة للترانيم القديمة اللي مفيهاش lineIds محفوظة (عشان الملحوظات ماتفقدش مكانها)
+        // لو أكتر من سطر ليهم نفس الرقم الداخلي (ترنيمة قديمة/مستوردة) الملحوظات والكوردات كانت بتتكرر تحت كل الأسطر دي.
+        // بنسيب الرقم للسطر الأول وبنادي للباقي رقم ثابت مشتق منه (عشان الملحوظات الشخصية تفضل مربوطة صح في كل فتحة).
+        window.healLineIds = function () {
+            const st = window.state; if (!st || !Array.isArray(st.lineIds) || st.lineIds.length < 2) return false;
+            const ids = st.lineIds, seen = Object.create(null), cnt = Object.create(null);
+            let changed = false;
+            for (let i = 0; i < ids.length; i++) ids[i] && (seen[ids[i]] = (seen[ids[i]] || 0) + 1);
+            const used = Object.create(null);
+            for (let i = 0; i < ids.length; i++) {
+                const id = ids[i];
+                if (id && !used[id]) { used[id] = true; continue; }
+                const base = id || 'line';
+                let k = (cnt[base] || 0), nid;
+                do { k++; nid = base + '~' + k; } while (used[nid] || seen[nid]);
+                cnt[base] = k; used[nid] = true; ids[i] = nid; changed = true;
+                if (id && st.chordMap && st.chordMap[id] && !st.chordMap[nid]) st.chordMap[nid] = JSON.parse(JSON.stringify(st.chordMap[id]));
+            }
+            return changed;
+        };
         window.defaultLineIds = function (songId, n) {
             const out = [];
             for (let i = 0; i < n; i++) {
@@ -3301,6 +3320,10 @@
             <button id="btnPerfPulse" onclick="togglePerfPulse()" aria-pressed="false" title="نبضة مرئية هادئة على سرعة الترنيمة (BPM) — اختيارية"
                 style="background: var(--perf-btn-bg); color: var(--perf-bar-text); border: none; padding: 8px 10px; border-radius: 8px; cursor: pointer; display:flex; align-items:center; gap:6px;"><i
                     data-lucide="activity"></i> <span class="perf-hide-mobile">نبضة</span></button>
+
+            <button id="btnPerfAddNote" onclick="togglePerfNoteMode()" aria-pressed="false" title="إضافة ملحوظة خاصة بيك على أي سطر (بتظهر ليك إنت بس)"
+                style="background: var(--perf-btn-bg); color: var(--perf-bar-text); border: none; padding: 8px 10px; border-radius: 8px; cursor: pointer; display:flex; align-items:center; gap:6px;"><i
+                    data-lucide="pencil-line"></i> <span class="perf-hide-mobile">ملحوظتي</span></button>
 
             <div id="setlistControlsContainer" style="display:none; align-items: center; gap: 10px;">
                 <div class="perf-divider" style="width: 1px; height: 30px; background: rgba(255,255,255,0.2); margin: 0 5px;"></div>
@@ -4661,6 +4684,7 @@
 
             // Clear existing timer
             if (perfAutoHideTimer) clearTimeout(perfAutoHideTimer);
+            if (window.state && window.state.perfNoteMode) return; // وضع الملحوظة شغّال: الشريط يفضل ظاهر
 
             // Set a new timer to hide after 3.5 seconds
             perfAutoHideTimer = setTimeout(() => {
@@ -4769,6 +4793,7 @@
                 document.body.classList.add('performance-mode');
                 window.scrollTo(0, 0);
                 if (window.updatePerfPulse) window.updatePerfPulse();
+                if (window.setPerfNoteMode) window.setPerfNoteMode(false, true);
                 if (state.activeSetlistSongs.length === 0) {
                     const c = document.getElementById('setlistControlsContainer');
                     if (c) c.style.display = 'none';
@@ -4827,6 +4852,7 @@
                 window.showDashboard();
                 document.body.classList.remove('performance-mode');
                 if (window.updatePerfPulse) window.updatePerfPulse();
+                if (window.setPerfNoteMode) window.setPerfNoteMode(false, true);
                 stopAutoScroll();
                 state.activeSetlistSongs = [];
                 applyChords();
@@ -5330,6 +5356,7 @@
             ${window.safeImgSrc(state.logoDataUrl) ? `<img src="${window.safeImgSrc(state.logoDataUrl)}" class="logo-display" style="position: absolute; top: 0; right: 0;">` : ''}
             <div class="song-title">${escapeHtml(titleVal)}</div><div class="song-meta" id="previewMeta"></div></div>`;
 
+            if (window.healLineIds) window.healLineIds();
             const lines = text.split("\n");
             if (window.notesBegin) window.notesBegin(lines);
             let lyricsHtml = (window.notesToolsHtml ? window.notesToolsHtml() : '') + '<div class="lyrics-wrapper' + (window.notesHasAny && window.notesHasAny() ? ' has-notes' : '') + '">' + (window.notesTopHtml ? window.notesTopHtml() : '');
@@ -7115,7 +7142,7 @@
         return '<div class="song-notes-wrap ' + (extraClass || '') + '">' + items.map((it) => boxHtml(it, orphan)).join('') + '</div>';
     }
     function addRow(anchor, lineId) {
-        if (!st().notesMode) return '';
+        if (!st().notesMode && !(inPerf() && st().perfNoteMode)) return '';
         const moving = !!st().noteMove;
         return '<div class="note-add-row hide-on-export"><button type="button" class="note-add-btn' + (moving ? ' moving' : '') + '" onclick="noteAddClick(' + window.jsArg(anchor) + ',' + window.jsArg(lineId || '') + ')">' +
             (moving ? '⤵ انقل الملحوظة هنا' : '＋ ملحوظة') + '</button></div>';
@@ -7177,7 +7204,8 @@
         if (o.id) existing = getList(scope, false).find((x) => x.id === o.id);
         if (o.id && !existing) return;
         const needsId = (scope === 'personal') || (!scope && !isAdmin());
-        if (!o.id && !isAdmin()) scope = 'personal';
+        if (!o.id && (!isAdmin() || inPerf())) scope = 'personal';
+        if (inPerf() && st().isScrolling && typeof stopAutoScroll === 'function') { try { stopAutoScroll(); } catch (e) { } }
         if ((scope === 'personal' || (!o.id && !isAdmin())) && !songId()) {
             return window.uiAlert('احفظ الترنيمة الأول (زر حفظ)، وبعدها تقدر تضيف ملحوظتك الشخصية عليها.');
         }
@@ -7192,7 +7220,7 @@
         head.textContent = (existing ? 'تعديل ملحوظة ' : 'ملحوظة جديدة ') + '— ' + where;
         head.style.cssText = 'font-size:.9rem;opacity:.85';
         wrap.appendChild(head);
-        if (!existing && isAdmin()) {
+        if (!existing && isAdmin() && !inPerf()) {
             const row = document.createElement('div');
             row.style.cssText = 'display:flex;gap:14px;margin:10px 0 2px;flex-wrap:wrap';
             [['public', '📌 عامة (للكل)'], ['personal', '🔒 شخصية (ليا بس)']].forEach(([v, label], i) => {
@@ -7247,6 +7275,21 @@
         await persist(scope); rerender();
     }
     window.openNoteEditor = openEditor;
+    /* ---------- وضع العزف: زرار «ملحوظتي» (ملحوظات شخصية بس) ---------- */
+    window.setPerfNoteMode = function (on, silent) {
+        st().perfNoteMode = !!on;
+        document.body.classList.toggle('perf-note-on', !!on);
+        const b = document.getElementById('btnPerfAddNote');
+        if (b) { b.classList.toggle('active', !!on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); }
+        if (!silent) rerender();
+    };
+    window.togglePerfNoteMode = function () {
+        const on = !st().perfNoteMode;
+        if (on && !songId()) { window.uiAlert('احفظ الترنيمة الأول (زر حفظ)، وبعدها تقدر تضيف ملحوظتك الشخصية عليها.'); return; }
+        window.setPerfNoteMode(on);
+        if (window.resetPerfControlTimer) window.resetPerfControlTimer();
+        if (window.showSaveStatus) window.showSaveStatus(on ? 'اضغط ＋ ملحوظة تحت أي سطر — الملحوظة بتظهر ليك إنت بس 🔒' : 'تم قفل إضافة الملحوظات');
+    };
     window.editNote = function (scope, id, ev) {
         if (ev) { ev.stopPropagation(); ev.preventDefault(); }
         const n = getList(scope, false).find((x) => x.id === id);
@@ -7367,6 +7410,12 @@
     .note-controls button{background:rgba(0,0,0,.08);border:none;border-radius:8px;padding:2px 10px;cursor:pointer;font-family:inherit;font-size:.85em;color:inherit}
     .notes-orphans-title{margin-top:18px;font-size:.8em;opacity:.7;font-weight:700}
     .note-add-row{display:none}
+    body.performance-mode.perf-note-on .note-add-row{display:block;text-align:left;margin:-2px 0 2px}
+    body.performance-mode.perf-note-on .note-add-btn{min-height:34px;padding:4px 14px}
+    body.performance-mode:not(.perf-note-on) .note-add-row,body.performance-mode .note-tools{display:none !important}
+    body.performance-mode:not(.perf-note-on) .note-controls{display:none}
+    .perf-controls #btnPerfAddNote.active{background:#19ffb0 !important;color:#06251a !important;box-shadow:0 0 10px rgba(25,255,176,.8)}
+    :root:not([data-theme="dark"]) .perf-controls #btnPerfAddNote.active{background:#ff1f9c !important;color:#fff !important;box-shadow:0 0 10px rgba(255,31,156,.7)}
     body.notes-mode .note-add-row{display:block;text-align:left;margin:-2px 0 2px}
     .note-add-btn{background:transparent;border:1px dashed rgba(108,92,231,.55);color:var(--primary-color,#6c5ce7);border-radius:50px;padding:1px 12px;font-size:.72rem;cursor:pointer;font-family:inherit;opacity:.8}
     .note-add-btn:hover{opacity:1;background:rgba(108,92,231,.08)}
