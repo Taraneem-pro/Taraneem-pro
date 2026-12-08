@@ -1789,13 +1789,44 @@
                 left: max(34px, calc(env(safe-area-inset-left) + 26px));
             }
         }
-        .perf-pulse-dot { position: relative; flex: none; width: 26px; height: 26px; border-radius: 50%; background: var(--pulse-color); box-shadow: 0 0 16px 4px var(--pulse-glow); animation: perfPulseDot var(--pulse-dur, 1s) ease-out infinite; }
-        .perf-pulse-dot::after { content: ''; position: absolute; inset: -3px; border-radius: 50%; border: 3px solid var(--pulse-color); box-shadow: 0 0 10px var(--pulse-glow); animation: perfPulseRing var(--pulse-dur, 1s) ease-out infinite; }
+        .perf-pulse-dot { position: relative; flex: none; width: 26px; height: 26px; border-radius: 50%; background: var(--pulse-color); box-shadow: 0 0 16px 4px var(--pulse-glow); animation: perfPulseDot var(--pulse-dur, 1s) cubic-bezier(.1,.7,.3,1) infinite; }
         .perf-pulse-bpm { font-size: 1.15rem; font-weight: 800; letter-spacing: .5px; color: var(--pulse-color); text-shadow: 0 0 8px var(--pulse-glow); font-family: sans-serif; }
-        @keyframes perfPulseDot { 0% { transform: scale(1.25); opacity: 1; filter: brightness(1.25); } 60%, 100% { transform: scale(0.8); opacity: 0.8; filter: none; } }
-        @keyframes perfPulseRing { 0% { transform: scale(1); opacity: 0.9; } 70%, 100% { transform: scale(1.9); opacity: 0; } }
+        @keyframes perfPulseDot { 0% { transform: scale(1.4); opacity: 1; filter: brightness(1.3); } 100% { transform: scale(0.8); opacity: 0.25; filter: none; } }
         .perf-controls #btnPerfPulse.active { background: #ff1f9c !important; color: #fff !important; box-shadow: 0 0 10px rgba(255,31,156,0.7); }
         [data-theme="dark"] .perf-controls #btnPerfPulse.active { background: #19ffb0 !important; color: #06251a !important; box-shadow: 0 0 10px rgba(25,255,176,0.8); }
+
+
+        /* ===== وضع العزف: قراءة الكوردات من الشمال لليمين (عمود منفصل) ===== */
+        body.performance-mode.chords-ltr .line {
+            display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); column-gap: 18px;
+            align-items: baseline; direction: rtl; padding: 8px 0 !important; margin-bottom: 1.1em;
+        }
+        .chord-ltr { direction: ltr; text-align: left; unicode-bidi: isolate; font-family: var(--font-en); font-weight: 700;
+            color: var(--perf-chord); text-shadow: var(--perf-chord-shadow); line-height: 1.45;
+            font-size: calc(var(--chord-size) * 1.1); user-select: none; }
+        .chord-ltr .ct { display: inline-block; margin-inline-end: .7em; white-space: nowrap; }
+        .chord-ltr .ct.bar { opacity: .6; margin-inline-end: .5em; }
+        @media (max-width: 600px) { body.performance-mode.chords-ltr .line { font-size: calc(var(--preview-font-size) * .85); column-gap: 12px; } }
+        .perf-controls #btnPerfLtr.active { background: #ff1f9c !important; color: #fff !important; box-shadow: 0 0 10px rgba(255,31,156,0.7); }
+        [data-theme="dark"] .perf-controls #btnPerfLtr.active { background: #19ffb0 !important; color: #06251a !important; box-shadow: 0 0 10px rgba(25,255,176,0.8); }
+        .chord-btn.chord-bar { font-weight: 800; letter-spacing: 0; }
+
+        /* ===== شريط وضع العزف: يتناسب مع كل العروض (آيباد أفقي/رأسي وغيره) ===== */
+        @media (min-width: 769px) {
+            .perf-controls { flex-wrap: wrap; width: max-content; max-width: calc(100vw - 24px); row-gap: 8px; }
+        }
+        @media (min-width: 769px) and (max-width: 1400px) {
+            .perf-controls { gap: 8px; padding: 6px 12px; }
+            .perf-controls .perf-hide-mobile { display: none !important; }
+            .perf-controls #btnAutoScroll { min-width: 0 !important; }
+            .perf-controls .perf-divider { margin: 0 2px !important; }
+            .perf-controls input[type="range"] { width: 96px; }
+        }
+        @media (max-height: 500px) and (orientation: landscape) {
+            .perf-controls { flex-wrap: wrap; width: max-content; max-width: calc(100vw - 16px); overflow: visible; row-gap: 4px; }
+            .perf-controls .perf-divider { display: none; }
+            .perf-controls .perf-hide-mobile { display: none !important; }
+        }
 
         /* ================= إصلاحات الموبايل والتابلت ================= */
         /* ملاءمة الترنيمة لعرض الشاشة: --fit-scale يتحدد تلقائياً من الجافاسكربت */
@@ -3325,6 +3356,10 @@
                 style="background: var(--perf-btn-bg); color: var(--perf-bar-text); border: none; padding: 8px 10px; border-radius: 8px; cursor: pointer; display:flex; align-items:center; gap:6px;"><i
                     data-lucide="pencil-line"></i> <span class="perf-hide-mobile">ملحوظتي</span></button>
 
+            <button id="btnPerfLtr" onclick="togglePerfChordsLtr()" aria-pressed="false" title="قراءة الكوردات من الشمال لليمين: عمود كوردات منفصل بنفس ترتيبها"
+                style="background: var(--perf-btn-bg); color: var(--perf-bar-text); border: none; padding: 8px 10px; border-radius: 8px; cursor: pointer; display:flex; align-items:center; gap:6px;"><i
+                    data-lucide="arrow-right-left"></i> <span class="perf-hide-mobile">كوردات ←</span></button>
+
             <div id="setlistControlsContainer" style="display:none; align-items: center; gap: 10px;">
                 <div class="perf-divider" style="width: 1px; height: 30px; background: rgba(255,255,255,0.2); margin: 0 5px;"></div>
                 <button id="btnPrevSong" onclick="navigateSetlist(-1)"><i data-lucide="skip-back"></i> <span class="perf-hide-mobile">السابق</span></button>
@@ -3338,8 +3373,9 @@
                         data-lucide="play" id="scrollIcon"></i> <span class="perf-hide-mobile">تمرير تلقائي</span></button>
                 <div style="display: flex; align-items: center; gap: 8px;">
                     <i data-lucide="turtle" style="width: 18px; opacity: 0.7;"></i>
-                    <input type="range" id="scrollSpeed" min="1" max="10" value="3" title="سرعة التمرير">
+                    <input type="range" id="scrollSpeed" min="0" max="100" step="1" value="50" title="سرعة التمرير (مربوطة بإيقاع الترنيمة BPM — الوسط = السرعة الطبيعية)">
                     <i data-lucide="rabbit" style="width: 18px; opacity: 0.7;"></i>
+                    <span id="scrollSpeedVal" dir="ltr" style="unicode-bidi:isolate; font-size:12px; min-width:34px; text-align:center; font-family:sans-serif; opacity:.85;">×1</span>
                 </div>
             </div>
         </div>
@@ -4739,6 +4775,27 @@
         }
 
         // ===== نبضة BPM المرئية: مقفولة افتراضياً، المستخدم يشغلها من شريط وضع العزف =====
+        // ===== قراءة الكوردات من الشمال لليمين (وضع العزف فقط، اختياري، مقفول افتراضياً) =====
+        window.PERF_LTR_KEY = 'taraneem_chords_ltr';
+        window.chordsLtrEnabled = function () {
+            try { return localStorage.getItem(window.PERF_LTR_KEY) === '1'; } catch (e) { return false; }
+        };
+        window.updateChordsLtr = function () {
+            const inPerf = document.body.classList.contains('performance-mode');
+            const on = window.chordsLtrEnabled();
+            document.body.classList.toggle('chords-ltr', !!(inPerf && on));
+            const b = document.getElementById('btnPerfLtr');
+            if (b) { b.classList.toggle('active', !!on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); }
+        };
+        window.togglePerfChordsLtr = function () {
+            const next = !window.chordsLtrEnabled();
+            try { localStorage.setItem(window.PERF_LTR_KEY, next ? '1' : '0'); } catch (e) { }
+            window.updateChordsLtr();
+            if (typeof applyChords === 'function') applyChords();
+            if (window.resetPerfControlTimer) window.resetPerfControlTimer();
+            if (window.showSaveStatus) window.showSaveStatus(next ? 'الكوردات بتتقري من الشمال لليمين' : 'رجعنا للشكل العادي');
+        };
+
         window.PERF_PULSE_KEY = 'taraneem_perf_pulse';
         window.pulseEnabled = function () {
             try { return localStorage.getItem(window.PERF_PULSE_KEY) === '1'; } catch (e) { return false; }
@@ -4759,9 +4816,8 @@
             const el = document.getElementById('perfPulse');
             if (el && el.parentNode !== document.body) document.body.appendChild(el);
             if (!el || !show) return;
-            // فوق 180 BPM بنوميض كل نبضتين عشان الوميض يفضل هادي
-            const beat = bpm > 180 ? bpm / 2 : bpm;
-            const dur = (60 / beat).toFixed(3) + 's';
+            // وميضة واحدة واضحة مع كل دقة
+            const dur = (60 / bpm).toFixed(3) + 's';
             if (el.dataset.dur !== dur) {
                 el.dataset.dur = dur;
                 el.style.setProperty('--pulse-dur', dur);
@@ -4794,6 +4850,7 @@
                 window.scrollTo(0, 0);
                 if (window.updatePerfPulse) window.updatePerfPulse();
                 if (window.setPerfNoteMode) window.setPerfNoteMode(false, true);
+                if (window.updateChordsLtr) window.updateChordsLtr();
                 if (state.activeSetlistSongs.length === 0) {
                     const c = document.getElementById('setlistControlsContainer');
                     if (c) c.style.display = 'none';
@@ -4853,6 +4910,7 @@
                 document.body.classList.remove('performance-mode');
                 if (window.updatePerfPulse) window.updatePerfPulse();
                 if (window.setPerfNoteMode) window.setPerfNoteMode(false, true);
+                if (window.updateChordsLtr) window.updateChordsLtr();
                 stopAutoScroll();
                 state.activeSetlistSongs = [];
                 applyChords();
@@ -4920,6 +4978,23 @@
             }
         }
 
+        // سرعة التمرير = مربوطة بإيقاع الترنيمة: ٠٫٢ بكسل/ثانية لكل نبضة في الدقيقة، مضروبة في معامل السرعة (×0.25 → ×4)
+        window.scrollSpeedMult = function () {
+            const sp = document.getElementById('scrollSpeed');
+            const v = sp ? parseFloat(sp.value) : 50;
+            return 0.25 * Math.pow(16, (isNaN(v) ? 50 : v) / 100);
+        };
+        window.autoScrollPxPerSec = function () {
+            const t = document.getElementById('tempo');
+            let bpm = parseInt(t && t.value, 10);
+            if (!(bpm >= 30 && bpm <= 300)) bpm = 100; // ترنيمة من غير BPM: سرعة افتراضية متوسطة
+            return bpm * 0.2 * window.scrollSpeedMult();
+        };
+        window.updateScrollSpeedLabel = function () {
+            const l = document.getElementById('scrollSpeedVal');
+            if (l) l.textContent = '×' + (+window.scrollSpeedMult().toFixed(2));
+        };
+
         function toggleAutoScroll() {
             const btn = document.getElementById('btnAutoScroll');
             if (!btn) return;
@@ -4930,25 +5005,26 @@
                 if (window.lucide) window.lucide.createIcons();
                 btn.classList.replace('btn-accent', 'btn-warning');
 
-                const tempoEl = document.getElementById('tempo');
-                const bpm = tempoEl ? (parseInt(tempoEl.value) || 0) : 0;
-                const speedEl = document.getElementById('scrollSpeed');
-                const speedInput = speedEl ? parseInt(speedEl.value) : 3;
-
-                let intervalTime;
-                if (bpm > 0) { intervalTime = (60000 / bpm) / (speedInput * 2); }
-                else { intervalTime = 120 - (speedInput * 10); }
-
-                state.scrollInterval = setInterval(() => {
-                    window.scrollBy({ top: 1, left: 0 });
-                    if (Math.ceil(window.innerHeight + window.scrollY) >= document.body.offsetHeight) {
-                        stopAutoScroll();
+                let last = 0, acc = 0;
+                const step = (ts) => {
+                    if (!state.isScrolling) return;
+                    if (!last) last = ts;
+                    const dt = Math.min(100, ts - last); last = ts;
+                    acc += window.autoScrollPxPerSec() * dt / 1000;
+                    const whole = Math.floor(acc);
+                    if (whole >= 1) {
+                        acc -= whole;
+                        window.scrollBy({ top: whole, left: 0 });
+                        if (Math.ceil(window.innerHeight + window.scrollY) >= document.body.offsetHeight) { stopAutoScroll(); return; }
                     }
-                }, intervalTime);
+                    state.scrollRaf = requestAnimationFrame(step);
+                };
+                state.scrollRaf = requestAnimationFrame(step);
             }
         }
 
         function stopAutoScroll() {
+            if (state.scrollRaf) { cancelAnimationFrame(state.scrollRaf); state.scrollRaf = null; }
             clearInterval(state.scrollInterval);
             state.isScrolling = false;
             const btn = document.getElementById('btnAutoScroll');
@@ -4960,7 +5036,7 @@
 
         window.safeDOM(() => {
             const speedEl = document.getElementById('scrollSpeed');
-            if (speedEl) { speedEl.addEventListener('input', () => { if (state.isScrolling) { stopAutoScroll(); toggleAutoScroll(); } }); }
+            if (speedEl) { speedEl.addEventListener('input', window.updateScrollSpeedLabel); window.updateScrollSpeedLabel(); }
         });
 
         function handleNewSectionChange() {
@@ -5521,7 +5597,8 @@
 
         function applyChordsCore() {
             // First, remove ALL chords from ALL lines to ensure a clean slate
-            document.querySelectorAll(".line .chord").forEach(c => c.remove());
+            document.querySelectorAll(".line .chord, .line .chord-ltr").forEach(c => c.remove());
+            const ltrMode = document.body.classList.contains('performance-mode') && document.body.classList.contains('chords-ltr');
 
             document.querySelectorAll(".line").forEach(lineEl => {
                 const lineId = lineEl.dataset.lineId;
@@ -5530,6 +5607,29 @@
 
                 const fontSize = parseFloat(window.getComputedStyle(lineEl).fontSize) || 24;
                 const lineRect = lineEl.getBoundingClientRect();
+
+                if (ltrMode) {
+                    // عمود كوردات منفصل: نفس ترتيب الكوردات على السطر (من أول الجملة لآخرها) لكن بتتقري من الشمال لليمين
+                    const posEm = (c) => {
+                        if (c.rightEm !== undefined) return c.rightEm;
+                        let rightPx = 0;
+                        if (c.rightPx !== undefined) rightPx = c.rightPx;
+                        else if (c.xPercent !== undefined) rightPx = ((100 - c.xPercent) / 100) * lineRect.width;
+                        else if (c.x !== undefined) rightPx = lineRect.width - c.x;
+                        return rightPx / fontSize;
+                    };
+                    const ordered = chords.map((c, i) => ({ c: c, i: i, p: posEm(c) })).sort((a, b) => (a.p - b.p) || (a.i - b.i));
+                    const col = document.createElement('span');
+                    col.className = 'chord-ltr';
+                    ordered.forEach(o => {
+                        const t = document.createElement('span');
+                        t.className = 'ct' + (String(o.c.chord).trim() === '|' ? ' bar' : '');
+                        t.textContent = o.c.chord;
+                        col.appendChild(t);
+                    });
+                    lineEl.appendChild(col);
+                    return;
+                }
                 
                 chords.forEach((cData, arrayIdx) => {
                     const span = document.createElement("span");
@@ -5719,9 +5819,11 @@
             if (!container) return;
             container.innerHTML = "";
             const scaleToUse = resolveScaleKey(key);
-            scaleToUse.forEach(c => {
+            // علامة المازورة "|" موجودة دايماً في أول الاختيارات أياً كان السلم
+            ['|'].concat(scaleToUse).forEach(c => {
                 const btn = document.createElement("button");
-                btn.className = "chord-btn"; btn.innerText = c;
+                btn.className = "chord-btn" + (c === '|' ? " chord-bar" : ""); btn.innerText = c;
+                if (c === '|') btn.title = 'علامة المازورة (بداية ونهاية)';
                 btn.onclick = () => { state.selectedChord = c; document.querySelectorAll('.chord-btn').forEach(b => b.classList.remove('selected')); btn.classList.add('selected'); };
                 container.appendChild(btn);
             });
