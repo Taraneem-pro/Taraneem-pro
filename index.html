@@ -1828,11 +1828,30 @@
             .perf-controls .perf-hide-mobile { display: none !important; }
         }
 
+
+        @keyframes perfRefreshSpin { to { transform: rotate(360deg); } }
+        .perf-controls #btnPerfRefresh.spinning svg, .perf-controls #btnPerfRefresh.spinning i { animation: perfRefreshSpin .8s linear infinite; }
+        /* ===== زوم وضع العزف (--perf-zoom) ===== */
+        body.performance-mode, body.performance-mode #captureArea { touch-action: pan-y; }
+        body.performance-mode .line { font-size: calc(var(--preview-font-size) * var(--fit-scale, 1) * var(--perf-zoom, 1)); }
+        body.performance-mode .chord { font-size: calc(var(--chord-size) * 1.1 * var(--fit-scale, 1) * var(--perf-zoom, 1)) !important; }
+        body.performance-mode .chord-ltr { font-size: calc(var(--chord-size) * 1.1 * var(--perf-zoom, 1)); }
+        body.performance-mode .song-title { font-size: calc(var(--header-font-size) * 1.2 * var(--perf-zoom, 1)); }
+        body.performance-mode .song-meta { font-size: calc(var(--header-font-size) * 0.45 * var(--perf-zoom, 1)); }
+        body.performance-mode .section-header { font-size: calc(0.9em * var(--perf-zoom, 1)); }
+        body.performance-mode .song-note { font-size: max(14px, calc(var(--preview-font-size, 24px) * .58 * var(--perf-zoom, 1))); }
+        @media (max-width: 600px) { body.performance-mode.chords-ltr .line { font-size: calc(var(--preview-font-size) * .85 * var(--perf-zoom, 1)); } }
+        .perf-zoom-toast { position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 2147483000; pointer-events: none;
+            background: var(--perf-bg); color: var(--perf-head); border: 1.5px solid var(--perf-head); border-radius: 999px; padding: 6px 16px;
+            font: 700 14px sans-serif; opacity: 0; transition: opacity .2s; max-width: calc(100vw - 24px); text-align: center; display: none; }
+        body.performance-mode .perf-zoom-toast { display: block; }
+        .perf-zoom-toast.show { opacity: 1; }
+
         /* ================= إصلاحات الموبايل والتابلت ================= */
         /* ملاءمة الترنيمة لعرض الشاشة: --fit-scale يتحدد تلقائياً من الجافاسكربت */
         .line { font-size: calc(var(--preview-font-size) * var(--fit-scale, 1)); }
         .chord { font-size: calc(var(--chord-size) * var(--fit-scale, 1)); }
-        body.performance-mode .chord { font-size: calc(var(--chord-size) * 1.1 * var(--fit-scale, 1)) !important; }
+        body.performance-mode .chord { font-size: calc(var(--chord-size) * 1.1 * var(--fit-scale, 1) * var(--perf-zoom, 1)) !important; }
         .line.fit-nowrap { white-space: nowrap; }
 
         /* منع اتساع الصفحة بسبب عناصر الشبكة (شريط الكوردات الجانبي) */
@@ -1904,6 +1923,10 @@
                 .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
         };
         // تمرير قيمة نصية بأمان داخل onclick="fn(...)"
+        // المسافات المتتالية (اللي بتقسّم السطر لشطرين) كانت بتتدمج في HTML؛ بنحوّل كل مسافة زيادة لمسافة ثابتة
+        window.keepSpaces = function (escaped) {
+            return String(escaped == null ? '' : escaped).replace(/\t/g, '    ').replace(/ {2,}/g, function (m) { return new Array(m.length).join('\u00a0') + ' '; });
+        };
         window.jsArg = function (v) { return window.escapeHtml(JSON.stringify(String(v == null ? '' : v))); };
         // قبول صورة الشعار فقط لو data:image سليمة
         window.safeImgSrc = function (v) {
@@ -2593,6 +2616,7 @@
                         }
                         window.state.baseLibrary = incoming;
                         if (window.renderBaseLibrary) window.renderBaseLibrary();
+                        if (window.perfLiveRefresh) window.perfLiveRefresh();
                     } catch (e) { }
                 }
             });
@@ -3326,6 +3350,7 @@
         </div>
 
         <!-- شريط التحكم العائم في وضع العزف -->
+        <div class="perf-zoom-toast" id="perfZoomToast" aria-live="polite"></div>
         <div class="perf-pulse" id="perfPulse" aria-hidden="true"><span class="perf-pulse-dot"></span><span class="perf-pulse-bpm" id="perfPulseBpm"></span></div>
         <div class="perf-controls" id="perfControls">
             <button class="btn-danger" onclick="togglePerformanceMode(false)" title="خروج من وضع العزف"><i
@@ -3344,6 +3369,17 @@
                         data-lucide="plus"></i></button>
             </div>
 
+            <div class="perf-zoom-group" style="display: flex; align-items: center; gap: 5px;">
+                <button id="btnZoomOut" onclick="perfZoomStep(-1)" title="تصغير الكلام" aria-label="تصغير الكلام"
+                    style="background: var(--perf-btn-bg); color: var(--perf-bar-text); border: none; padding: 8px; border-radius: 8px; cursor: pointer;"><i
+                        data-lucide="zoom-out"></i></button>
+                <button id="perfZoomVal" onclick="perfZoomReset()" title="اضغط للرجوع للحجم الأصلي" dir="ltr"
+                    style="background: transparent; border: none; color: var(--primary-color); font-weight: bold; font-family: sans-serif; min-width: 46px; text-align: center; cursor: pointer; padding: 6px 2px;">100%</button>
+                <button id="btnZoomIn" onclick="perfZoomStep(1)" title="تكبير الكلام" aria-label="تكبير الكلام"
+                    style="background: var(--perf-btn-bg); color: var(--perf-bar-text); border: none; padding: 8px; border-radius: 8px; cursor: pointer;"><i
+                        data-lucide="zoom-in"></i></button>
+            </div>
+
             <button id="btnPerfNotes" onclick="cycleNotesView()" title="الملحوظات: مفتوحة / مختصرة / مخفية"
                 style="background: var(--perf-btn-bg); color: var(--perf-bar-text); border: none; padding: 8px 10px; border-radius: 8px; cursor: pointer; display:flex; align-items:center; gap:6px;"><i
                     data-lucide="sticky-note"></i> <span id="perfNotesLabel" class="perf-hide-mobile">ملحوظات</span></button>
@@ -3359,6 +3395,10 @@
             <button id="btnPerfLtr" onclick="togglePerfChordsLtr()" aria-pressed="false" title="قراءة الكوردات من الشمال لليمين: عمود كوردات منفصل بنفس ترتيبها"
                 style="background: var(--perf-btn-bg); color: var(--perf-bar-text); border: none; padding: 8px 10px; border-radius: 8px; cursor: pointer; display:flex; align-items:center; gap:6px;"><i
                     data-lucide="arrow-right-left"></i> <span class="perf-hide-mobile">كوردات ←</span></button>
+
+            <button id="btnPerfRefresh" onclick="perfRefreshNow()" title="تحديث الترنيمة من السحابة (لو الأدمن عدّل حاجة)"
+                style="background: var(--perf-btn-bg); color: var(--perf-bar-text); border: none; padding: 8px 10px; border-radius: 8px; cursor: pointer; display:flex; align-items:center; gap:6px;"><i
+                    data-lucide="refresh-cw"></i> <span class="perf-hide-mobile">تحديث</span></button>
 
             <div id="setlistControlsContainer" style="display:none; align-items: center; gap: 10px;">
                 <div class="perf-divider" style="width: 1px; height: 30px; background: rgba(255,255,255,0.2); margin: 0 5px;"></div>
@@ -3789,6 +3829,7 @@
             const song = state.library.find(s => s.id === id);
             if (!song) return;
             window.showEditor();
+            state._perfBaseId = null;
             if (window.applyAutosaveData) window.applyAutosaveData(song);
             state.editingMode = 'private';
             state.history = [];
@@ -4000,7 +4041,9 @@
             if (window.applyAutosaveData) window.applyAutosaveData(song);
             closeLibraryModal();
             window.showEditor();
+            state.activeSetlistId = null;
             togglePerformanceMode(true);
+            if (window.perfLiveBind) window.perfLiveBind(id);
         };
 
         // دالة عرض المكتبة الأساسية
@@ -4305,6 +4348,7 @@
                 window.state.publicSetlists = parsed.lists;
                 window.state.publicSetlistTombs = parsed.tombstones;
                 if (window.renderSetlists) window.renderSetlists();
+                if (window.perfSyncActiveSetlist) window.perfSyncActiveSetlist();
             }, () => { });
         };
         window.syncPublicSetlists = function () {
@@ -4775,9 +4819,218 @@
         }
 
         // ===== نبضة BPM المرئية: مقفولة افتراضياً، المستخدم يشغلها من شريط وضع العزف =====
+        // فتح قفل الاتجاه: التطبيق المثبّت على أندرويد ممكن يكون لسه شايل إعداد "رأسي" قديم من أول تثبيت
+        window.unlockOrientation = function () {
+            try {
+                const o = screen.orientation;
+                if (o && typeof o.lock === 'function') {
+                    const pr = o.lock('any');
+                    if (pr && pr.catch) pr.catch(function () { try { o.unlock && o.unlock(); } catch (e) { } });
+                } else if (o && o.unlock) { o.unlock(); }
+            } catch (e) { }
+        };
+        window.unlockOrientation();
+        document.addEventListener('visibilitychange', function () { if (!document.hidden) window.unlockOrientation(); });
+        window.addEventListener('orientationchange', function () { setTimeout(window.unlockOrientation, 50); });
+
+        // ===== تحديث لحظي لوضع العزف: أي تعديل من الأدمن على الترنيمة (كوردات/كلمات/ملحوظة عامة) يظهر تلقائياً =====
+        window.perfLiveSig = function (song) {
+            try { return JSON.stringify([song.title, song.key, song.tempo, song.lyrics, song.lineIds, song.chordMap, song.notes, song.tags, song.headerFontSize, song.fontSize, song.chordSize, song.lineSpacing, (song.logo || '').length]); } catch (e) { return ''; }
+        };
+        window.perfLiveBind = function (id) {
+            const st = window.state;
+            const song = id ? (st.baseLibrary || []).find(x => x.id === id) : null;
+            st._perfBaseId = song ? id : null;
+            st._perfSig = song ? window.perfLiveSig(song) : '';
+            st._perfKey = song ? (song.key || '') : '';
+        };
+        window.perfLiveBusy = function () {
+            const st = window.state;
+            return !!(st.perfNoteMode || window.__perfPinching || document.querySelector('.ui-dialog-overlay'));
+        };
+        window.perfLiveRefresh = function () {
+            const st = window.state;
+            if (!st || !st._perfBaseId || !document.body.classList.contains('performance-mode')) return false;
+            const song = (st.baseLibrary || []).find(x => x.id === st._perfBaseId);
+            if (!song) return false;
+            const sig = window.perfLiveSig(song);
+            if (sig === st._perfSig) return false;
+            if (window.perfLiveBusy()) {
+                clearTimeout(window._perfLiveRetry);
+                window._perfLiveRetry = setTimeout(window.perfLiveRefresh, 2500);
+                return false;
+            }
+            const keyEl = document.getElementById('key');
+            const localKey = keyEl ? keyEl.value : '';
+            const oldKey = st._perfKey || '';
+            const y = window.scrollY;
+            applyAutosaveData(song);
+            // لو العازف كان غيّر المفتاح بالـ +/- نحافظ على نفس الإزاحة فوق النسخة الجديدة
+            try {
+                const rootOf = (k) => { const m = String(k || '').trim().match(/^([A-G][b#]?)/i); return m ? m[0] : null; };
+                const a = rootOf(oldKey), b = rootOf(localKey);
+                if (a && b && typeof rootToPitchClass === 'function') {
+                    let d = (rootToPitchClass(b) - rootToPitchClass(a) + 12) % 12;
+                    if (d > 6) d -= 12;
+                    if (d !== 0) transposeAll(d);
+                }
+            } catch (e) { }
+            st._perfSig = sig; st._perfKey = song.key || '';
+            applyChords();
+            window.scrollTo(0, y);
+            requestAnimationFrame(() => window.scrollTo(0, y));
+            if (window.showSaveStatus) window.showSaveStatus('الترنيمة اتحدّثت 🔄');
+            return true;
+        };
+        window.perfSyncActiveSetlist = function () {
+            const st = window.state;
+            if (!st.activeSetlistId || !st.activeSetlistSongs || !st.activeSetlistSongs.length) return;
+            if (!document.body.classList.contains('performance-mode')) return;
+            const list = window.findSetlist(st.activeSetlistId);
+            if (!list) return;
+            const valid = list.songs.filter(id => st.library.find(x => x.id === id) || st.baseLibrary.find(x => x.id === id));
+            if (!valid.length || valid.join('|') === st.activeSetlistSongs.join('|')) return;
+            const cur = st.activeSetlistSongs[st.activeSetlistIndex];
+            st.activeSetlistSongs = valid;
+            const ix = valid.indexOf(cur);
+            st.activeSetlistIndex = ix > -1 ? ix : Math.min(st.activeSetlistIndex, valid.length - 1);
+            if (typeof updateSetlistButtons === 'function') updateSetlistButtons();
+            if (window.showSaveStatus) window.showSaveStatus('قائمة الخدمة اتحدّثت 🔄');
+        };
+        window.perfRefreshNow = async function () {
+            const btn = document.getElementById('btnPerfRefresh');
+            if (window._perfRefreshing) return;
+            if (navigator.onLine === false) { if (window.showSaveStatus) window.showSaveStatus('مفيش اتصال بالإنترنت 📴'); return; }
+            window._perfRefreshing = true;
+            if (btn) btn.classList.add('spinning');
+            let changed = false, ok = false;
+            try {
+                if (window.db && window.firebaseGetDocFromServer && !window._baseLibrarySaveInFlight) {
+                    const ref = window.firebaseDoc(window.db, 'artifacts', window.appId, 'public', 'data', 'taraneem_global', 'base_library');
+                    const snap = await window.withTimeout(window.firebaseGetDocFromServer(ref), 9000, null);
+                    if (snap && snap.exists()) {
+                        window.state.baseLibrary = JSON.parse(snap.data().dataPayload || '[]');
+                        ok = true;
+                        if (window.renderBaseLibrary) window.renderBaseLibrary();
+                    }
+                    try {
+                        const ps = await window.withTimeout(window.firebaseGetDocFromServer(window.publicSetlistsRef()), 9000, null);
+                        if (ps && ps.exists && ps.exists() && !window._publicSetlistsSaving) {
+                            const parsed = window.parsePublicSetlists(ps);
+                            window.state.publicSetlists = parsed.lists; window.state.publicSetlistTombs = parsed.tombstones;
+                            if (window.renderSetlists) window.renderSetlists();
+                            window.perfSyncActiveSetlist();
+                        }
+                    } catch (e) { }
+                }
+                changed = window.perfLiveRefresh();
+            } catch (e) { ok = false; }
+            window._perfRefreshing = false;
+            if (btn) btn.classList.remove('spinning');
+            if (window.resetPerfControlTimer) window.resetPerfControlTimer();
+            if (!changed && window.showSaveStatus) window.showSaveStatus(ok ? 'الترنيمة محدّثة ✓ (مفيش تغييرات جديدة)' : 'مقدرتش أوصل للسحابة، جرّب تاني 📴');
+        };
+
+        // ===== زوم الكلام في وضع العزف: بينش بصباعين + زراير + Ctrl/عجلة. حد أدنى 60% وأقصى 250% =====
+        window.PERF_ZOOM_KEY = 'taraneem_perf_zoom';
+        window.PERF_ZOOM_MIN = 0.6; window.PERF_ZOOM_MAX = 2.5;
+        window._perfZoomCur = 1;
+        window.perfZoomClamp = function (z) { z = Math.round(z * 100) / 100; return Math.min(window.PERF_ZOOM_MAX, Math.max(window.PERF_ZOOM_MIN, isNaN(z) ? 1 : z)); };
+        window.perfZoomEffective = function () {
+            const cont = document.getElementById('captureArea');
+            const f = cont ? parseFloat(cont.style.getPropertyValue('--fit-scale')) : NaN;
+            return (window._perfZoomCur || 1) * (isNaN(f) ? 1 : f);
+        };
+        window.updatePerfZoomLabel = function () {
+            const l = document.getElementById('perfZoomVal');
+            if (l) l.textContent = Math.round(window._perfZoomCur * 100) + '%';
+        };
+        window.showPerfZoomToast = function () {
+            const t = document.getElementById('perfZoomToast');
+            if (!t) return;
+            if (t.parentNode !== document.body) document.body.appendChild(t);
+            const z = window._perfZoomCur, eff = window.perfZoomEffective();
+            const capped = z > 1.02 && eff < z * 0.97;
+            t.textContent = Math.round(eff * 100) + '%' + (capped ? ' — أكبر حجم يناسب عرض الشاشة (جرّب «كوردات ←» لتكبير أكتر)' : '');
+            t.classList.add('show');
+            clearTimeout(window._perfZoomToastT);
+            window._perfZoomToastT = setTimeout(() => t.classList.remove('show'), 1400);
+        };
+        window.setPerfZoom = function (z, o) {
+            o = o || {};
+            z = window.perfZoomClamp(z);
+            window._perfZoomCur = z;
+            document.documentElement.style.setProperty('--perf-zoom', z);
+            window.updatePerfZoomLabel();
+            if (!o.noSave) { try { localStorage.setItem(window.PERF_ZOOM_KEY, String(z)); } catch (e) { } }
+            if (!o.noRender) {
+                if (typeof applyChords === 'function') applyChords();
+                window.showPerfZoomToast();
+            }
+        };
+        window.initPerfZoom = function () {
+            let z = 1;
+            try { const v = parseFloat(localStorage.getItem(window.PERF_ZOOM_KEY)); if (v >= window.PERF_ZOOM_MIN && v <= window.PERF_ZOOM_MAX) z = v; } catch (e) { }
+            window._perfZoomCur = z;
+            document.documentElement.style.setProperty('--perf-zoom', z);
+            window.updatePerfZoomLabel();
+        };
+        window.perfZoomStep = function (dir) {
+            window.setPerfZoom(window._perfZoomCur + dir * 0.1);
+            if (window.resetPerfControlTimer) window.resetPerfControlTimer();
+        };
+        window.perfZoomReset = function () { window.setPerfZoom(1); if (window.resetPerfControlTimer) window.resetPerfControlTimer(); };
+        (function () {
+            const inPerfMode = () => document.body.classList.contains('performance-mode');
+            let pinch = null, rerenderT = null, lastRender = 0;
+            const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+            const scheduleRender = () => {
+                const now = Date.now();
+                clearTimeout(rerenderT);
+                const wait = Math.max(0, 110 - (now - lastRender));
+                rerenderT = setTimeout(() => { lastRender = Date.now(); if (typeof applyChords === 'function') applyChords(); window.showPerfZoomToast(); }, wait);
+            };
+            document.addEventListener('touchstart', (e) => {
+                if (!inPerfMode() || e.touches.length !== 2) return;
+                if (e.target.closest && e.target.closest('.perf-controls')) return;
+                pinch = { d0: dist(e.touches), z0: window._perfZoomCur, y0: (e.touches[0].clientY + e.touches[1].clientY) / 2, s0: window.scrollY };
+                window.__perfPinching = true;
+            }, { passive: false, capture: true });
+            document.addEventListener('touchmove', (e) => {
+                if (!pinch || e.touches.length !== 2) return;
+                e.preventDefault();
+                const z = window.perfZoomClamp(pinch.z0 * dist(e.touches) / (pinch.d0 || 1));
+                if (z === window._perfZoomCur) return;
+                window.setPerfZoom(z, { noRender: true, noSave: true });
+                // نثبّت المكان اللي تحت الصباعين تقريباً أثناء الزوم
+                window.scrollTo(0, Math.max(0, (pinch.s0 + pinch.y0) * (z / pinch.z0) - pinch.y0));
+                scheduleRender();
+            }, { passive: false, capture: true });
+            const endPinch = (e) => {
+                if (!pinch || (e.touches && e.touches.length >= 2)) return;
+                pinch = null;
+                clearTimeout(rerenderT);
+                window.setPerfZoom(window._perfZoomCur);
+                setTimeout(() => { window.__perfPinching = false; }, 350);
+            };
+            document.addEventListener('touchend', endPinch, { capture: true });
+            document.addEventListener('touchcancel', endPinch, { capture: true });
+            ['gesturestart', 'gesturechange'].forEach((ev) => document.addEventListener(ev, (e) => { if (inPerfMode()) e.preventDefault(); }, { passive: false }));
+            let wheelT = null;
+            document.addEventListener('wheel', (e) => {
+                if (!inPerfMode() || !e.ctrlKey) return;
+                e.preventDefault();
+                window.setPerfZoom(window._perfZoomCur * Math.exp(-e.deltaY * 0.01), { noRender: true, noSave: true });
+                clearTimeout(wheelT);
+                wheelT = setTimeout(() => window.setPerfZoom(window._perfZoomCur), 160);
+            }, { passive: false });
+        })();
+
         // ===== قراءة الكوردات من الشمال لليمين (وضع العزف فقط، اختياري، مقفول افتراضياً) =====
         window.PERF_LTR_KEY = 'taraneem_chords_ltr';
+        window._ltrState = undefined;
         window.chordsLtrEnabled = function () {
+            if (typeof window._ltrState === 'boolean') return window._ltrState;
             try { return localStorage.getItem(window.PERF_LTR_KEY) === '1'; } catch (e) { return false; }
         };
         window.updateChordsLtr = function () {
@@ -4788,10 +5041,17 @@
             if (b) { b.classList.toggle('active', !!on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); }
         };
         window.togglePerfChordsLtr = function () {
+            const now = Date.now();
+            if (now - (window._ltrLastToggle || 0) < 200) return;
+            window._ltrLastToggle = now;
             const next = !window.chordsLtrEnabled();
+            window._ltrState = next; // الحالة في الذاكرة هي المرجع، والتخزين على الجهاز نسخة احتياطية
             try { localStorage.setItem(window.PERF_LTR_KEY, next ? '1' : '0'); } catch (e) { }
-            window.updateChordsLtr();
-            if (typeof applyChords === 'function') applyChords();
+            const redraw = () => { window.updateChordsLtr(); if (typeof applyChords === 'function') applyChords(); };
+            redraw();
+            void document.body.offsetHeight; // إجبار المتصفح (Safari على الآيباد) يعيد الحساب
+            requestAnimationFrame(redraw);
+            setTimeout(redraw, 160);
             if (window.resetPerfControlTimer) window.resetPerfControlTimer();
             if (window.showSaveStatus) window.showSaveStatus(next ? 'الكوردات بتتقري من الشمال لليمين' : 'رجعنا للشكل العادي');
         };
@@ -4851,6 +5111,7 @@
                 if (window.updatePerfPulse) window.updatePerfPulse();
                 if (window.setPerfNoteMode) window.setPerfNoteMode(false, true);
                 if (window.updateChordsLtr) window.updateChordsLtr();
+                if (window.initPerfZoom) window.initPerfZoom();
                 if (state.activeSetlistSongs.length === 0) {
                     const c = document.getElementById('setlistControlsContainer');
                     if (c) c.style.display = 'none';
@@ -4913,6 +5174,7 @@
                 if (window.updateChordsLtr) window.updateChordsLtr();
                 stopAutoScroll();
                 state.activeSetlistSongs = [];
+                state.activeSetlistId = null; state._perfBaseId = null;
                 applyChords();
 
                 // If exiting performance mode on a base library song, clear the workspace to prevent editing by regular users
@@ -4929,6 +5191,7 @@
             state.editingMode = state.library.some(s => s.id === id) ? 'private' : 'base';
             state.history = [];
             closeLibraryModal();
+            if (window.perfLiveBind) window.perfLiveBind(state.editingMode === 'base' ? id : null);
             return true;
         }
 
@@ -4942,7 +5205,7 @@
             );
             if (validSongs.length === 0) { window.uiAlert("لا توجد ترانيم صالحة في هذه القائمة!"); return; }
 
-            state.activeSetlistSongs = validSongs; state.activeSetlistIndex = 0;
+            state.activeSetlistSongs = validSongs; state.activeSetlistIndex = 0; state.activeSetlistId = listId;
 
             const c = document.getElementById('setlistControlsContainer');
             if (c) c.style.display = 'flex';
@@ -4988,7 +5251,8 @@
             const t = document.getElementById('tempo');
             let bpm = parseInt(t && t.value, 10);
             if (!(bpm >= 30 && bpm <= 300)) bpm = 100; // ترنيمة من غير BPM: سرعة افتراضية متوسطة
-            return bpm * 0.2 * window.scrollSpeedMult();
+            // الأسطر بتكبر مع الزوم فالتمرير لازم يمشي بنفس النسبة
+            return bpm * 0.2 * window.scrollSpeedMult() * (window.perfZoomEffective ? window.perfZoomEffective() : 1);
         };
         window.updateScrollSpeedLabel = function () {
             const l = document.getElementById('scrollSpeedVal');
@@ -5008,6 +5272,7 @@
                 let last = 0, acc = 0;
                 const step = (ts) => {
                     if (!state.isScrolling) return;
+                    if (window.__perfPinching) { last = ts; state.scrollRaf = requestAnimationFrame(step); return; }
                     if (!last) last = ts;
                     const dt = Math.min(100, ts - last); last = ts;
                     acc += window.autoScrollPxPerSec() * dt / 1000;
@@ -5456,7 +5721,7 @@
                     if (sec) { copyIcon = `<i data-lucide="copy" class="copy-section-btn hide-on-export" onclick="copySection(${sec.start}, ${sec.end})" title="نسخ هذا القسم ولصقه في مكان آخر"></i>`; }
                     lyricsHtml += `<div class="section-header${window.notesHasLine && window.notesHasLine(lineId) ? ' has-note' : ''}" data-line-id="${escapeHtml(lineId)}">${escapeHtml(trimmed.replace("#", ""))} ${copyIcon}</div>` + (window.notesAfterLine ? window.notesAfterLine(lineId) : '');
                 } else {
-                    lyricsHtml += `<div class="line${window.notesHasLine && window.notesHasLine(lineId) ? ' has-note' : ''}" data-line-id="${escapeHtml(lineId)}" onpointerdown="handleLineClick(event, this)">${trimmed ? escapeHtml(trimmed) : '&nbsp;'}</div>` + (window.notesAfterLine ? window.notesAfterLine(lineId) : '');
+                    lyricsHtml += `<div class="line${window.notesHasLine && window.notesHasLine(lineId) ? ' has-note' : ''}" data-line-id="${escapeHtml(lineId)}" onpointerdown="handleLineClick(event, this)">${trimmed ? window.keepSpaces(escapeHtml(trimmed)) : '&nbsp;'}</div>` + (window.notesAfterLine ? window.notesAfterLine(lineId) : '');
                 }
             });
             lyricsHtml += (window.notesEndHtml ? window.notesEndHtml() : '') + '</div>';
@@ -7458,7 +7723,7 @@
             x: e.clientX, y: e.clientY, id: el.dataset.lineId,
             t: setTimeout(() => {
                 const id = lp && lp.id; lp = null;
-                if (!id) return;
+                if (!id || window.__perfPinching) return;
                 try { navigator.vibrate && navigator.vibrate(25); } catch (er) { }
                 window.__noteLongPress = Date.now();
                 openEditor({ scope: 'personal', anchor: 'line', lineId: id });
