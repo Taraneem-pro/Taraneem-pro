@@ -5611,6 +5611,9 @@
                 if (!raw) return;
                 const d = JSON.parse(raw);
                 if (!d || !((d.lyrics || '').trim() || (d.title || '').trim())) { clearDraft(); return; }
+                // رسالة الاسترجاع للأدمن بس (صاحب المسودة بيتحدد من الحساب المحفوظ مع المسودة، مش من حالة الدخول وقت الفتح)
+                const adminName = (typeof ADMIN_USERNAME !== 'undefined') ? ADMIN_USERNAME : 'karim';
+                if (d.account !== adminName) { clearDraft(); return; }
                 const when = d.savedAt ? new Date(d.savedAt).toLocaleString('ar-EG') : '';
                 const label = (d.title || 'بدون عنوان');
                 if (await window.uiConfirm('لقيت مسودة ترنيمة غير محفوظة ("' + label + '") ' + (when ? '— آخر تعديل ' + when : '') + '\nتحب تسترجعها؟', { okText: 'استرجاع', cancelText: 'تجاهل' })) {
