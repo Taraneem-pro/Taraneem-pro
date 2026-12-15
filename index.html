@@ -7603,7 +7603,7 @@
         return e ? e.list : [];
     }
     function canEdit(scope) {
-        if (scope === 'public') return isAdmin() && !inPerf();
+        if (scope === 'public') return isAdmin();
         return !!songId();
     }
     function lineSnippet(lineId) {
@@ -7715,7 +7715,8 @@
         if (o.id) existing = getList(scope, false).find((x) => x.id === o.id);
         if (o.id && !existing) return;
         const needsId = (scope === 'personal') || (!scope && !isAdmin());
-        if (!o.id && (!isAdmin() || inPerf())) scope = 'personal';
+        if (!o.id && !isAdmin()) scope = 'personal';
+        if (!o.id && isAdmin() && inPerf()) scope = scope || 'personal'; // في العزف: الأدمن يختار، والافتراضي شخصية عشان ماتتنشرش بالغلط
         if (inPerf() && st().isScrolling && typeof stopAutoScroll === 'function') { try { stopAutoScroll(); } catch (e) { } }
         if ((scope === 'personal' || (!o.id && !isAdmin())) && !songId()) {
             return window.uiAlert('احفظ الترنيمة الأول (زر حفظ)، وبعدها تقدر تضيف ملحوظتك الشخصية عليها.');
@@ -7731,12 +7732,12 @@
         head.textContent = (existing ? 'تعديل ملحوظة ' : 'ملحوظة جديدة ') + '— ' + where;
         head.style.cssText = 'font-size:.9rem;opacity:.85';
         wrap.appendChild(head);
-        if (!existing && isAdmin() && !inPerf()) {
+        if (!existing && isAdmin()) {
             const row = document.createElement('div');
             row.style.cssText = 'display:flex;gap:14px;margin:10px 0 2px;flex-wrap:wrap';
             [['public', '📌 عامة (للكل)'], ['personal', '🔒 شخصية (ليا بس)']].forEach(([v, label], i) => {
                 const l = document.createElement('label'); l.style.cssText = 'display:flex;gap:6px;align-items:center;cursor:pointer';
-                const r = document.createElement('input'); r.type = 'radio'; r.name = 'noteScope'; r.value = v; r.checked = (scope ? scope === v : i === 0);
+                const r = document.createElement('input'); r.type = 'radio'; r.name = 'noteScope'; r.value = v; r.checked = (scope ? scope === v : (inPerf() ? v === 'personal' : i === 0));
                 l.appendChild(r); l.appendChild(document.createTextNode(label)); row.appendChild(l);
             });
             wrap.appendChild(row);
@@ -7799,7 +7800,7 @@
         if (on && !songId()) { window.uiAlert('احفظ الترنيمة الأول (زر حفظ)، وبعدها تقدر تضيف ملحوظتك الشخصية عليها.'); return; }
         window.setPerfNoteMode(on);
         if (window.resetPerfControlTimer) window.resetPerfControlTimer();
-        if (window.showSaveStatus) window.showSaveStatus(on ? 'اضغط ＋ ملحوظة تحت أي سطر — الملحوظة بتظهر ليك إنت بس 🔒' : 'تم قفل إضافة الملحوظات');
+        if (window.showSaveStatus) window.showSaveStatus(on ? (isAdmin() ? 'اضغط ＋ ملحوظة تحت أي سطر — تختار عامة للجميع 📌 أو شخصية ليك 🔒' : 'اضغط ＋ ملحوظة تحت أي سطر — الملحوظة بتظهر ليك إنت بس 🔒') : 'تم قفل إضافة الملحوظات');
     };
     window.editNote = function (scope, id, ev) {
         if (ev) { ev.stopPropagation(); ev.preventDefault(); }
