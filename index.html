@@ -724,6 +724,15 @@
             margin-right: 10px;
         }
 
+        /* أدوات الأقسام في المعاينة */
+        .sec-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; margin-right: 10px; vertical-align: middle; font-family: inherit; }
+        .sec-act { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 700; line-height: 1; padding: 6px 10px; border-radius: 999px; cursor: pointer;
+            color: var(--primary-color); background: var(--input-bg, rgba(128,128,128,.12)); border: 1px solid var(--primary-color); opacity: .9; user-select: none; -webkit-user-select: none; white-space: nowrap; }
+        .sec-act:hover, .sec-act:active { opacity: 1; transform: translateY(-1px); }
+        .sec-act svg { width: 14px; height: 14px; }
+        .sec-act .copy-section-btn { opacity: 1; margin: 0; padding: 0; }
+        .sec-act.paste { background: var(--primary-color); color: var(--bg-color, #fff); }
+        body.performance-mode .sec-actions, body.performance-mode .copy-section-btn { display: none !important; }
         .copy-section-btn:hover {
             opacity: 1;
             transform: scale(1.1);
@@ -5351,6 +5360,124 @@
             autoSave(); render(); showSaveStatus("تم إدراج العنوان!");
         }
 
+        // ===== أدوات الأقسام: تكرار القسم، نسخ/لصق الكوردات فقط على كلمات قسم تاني =====
+        function secLineIds(start, end) {
+            const ta = document.getElementById('lyrics');
+            const lines = ta ? ta.value.split('\n') : [];
+            const out = [];
+            for (let i = start + 1; i <= end; i++) {
+                const t = (lines[i] || '').trim();
+                if (!t || t.startsWith('#')) continue;
+                out.push({ idx: i, id: state.lineIds[i] });
+            }
+            return out;
+        }
+        function lineWordBoxes(el) {
+            const res = { boxes: [], fs: 24 };
+            if (!el) return res;
+            const tn = Array.from(el.childNodes).find(n => n.nodeType === 3 && n.textContent.trim());
+            if (!tn) return res;
+            const lr = el.getBoundingClientRect();
+            const fs = parseFloat(getComputedStyle(el).fontSize) || 24;
+            res.fs = fs;
+            const rx = /[^\s ]+/g; let m;
+            while ((m = rx.exec(tn.textContent))) {
+                const r = document.createRange();
+                r.setStart(tn, m.index); r.setEnd(tn, m.index + m[0].length);
+                const b = r.getBoundingClientRect();
+                if (!b.width) continue;
+                res.boxes.push({ s: (lr.right - b.right) / fs, e: (lr.right - b.left) / fs });
+            }
+            return res;
+        }
+        function lineElById(id) {
+            return Array.from(document.querySelectorAll('#previewContent .line')).find(l => l.dataset.lineId === id) || null;
+        }
+
+        // تكرار القسم تحته مباشرة بنفس الكلمات والكوردات (كل ضغطة = نسخة جديدة)
+        function duplicateSection(start, end) {
+            const ta = document.getElementById('lyrics');
+            if (!ta) return;
+            saveToHistory();
+            const lines = ta.value.split('\n');
+            const src = lines.slice(start, end + 1);
+            const newIds = src.map(() => generateLineId());
+            for (let i = start; i <= end; i++) {
+                const id = state.lineIds[i];
+                if (state.chordMap[id]) state.chordMap[newIds[i - start]] = JSON.parse(JSON.stringify(state.chordMap[id]));
+            }
+            const at = end + 1;
+            lines.splice(at, 0, ...src);
+            state.lineIds.splice(at, 0, ...newIds);
+            ta.value = lines.join('\n');
+            state.lastLines = ta.value.split('\n');
+            autoSave(); render();
+            showSaveStatus('اتكرر القسم تحته ✓ (تراجع لو مش عايزه)');
+        }
+        window.duplicateSection = duplicateSection;
+
+        // نسخ الكوردات بس: كل كورد بيتحفظ مع رقم الكلمة اللي فوقها ومكانه جوّاها
+        function copySectionChords(start, end) {
+            const list = secLineIds(start, end);
+            const out = [];
+            let total = 0;
+            list.forEach(({ id }) => {
+                const el = lineElById(id);
+                const { boxes, fs } = lineWordBoxes(el);
+                const chords = (state.chordMap[id] || []).map(c => {
+                    let rEm = (typeof c.rightEm === 'number') ? c.rightEm : (typeof c.rightPx === 'number' ? c.rightPx / fs : null);
+                    if (rEm == null || !boxes.length) return { chord: c.chord, w: 0, f: 0, raw: rEm };
+                    let best = 0, bd = Infinity;
+                    boxes.forEach((b, wi) => {
+                        const d = rEm < b.s ? b.s - rEm : (rEm > b.e ? rEm - b.e : 0);
+                        if (d < bd) { bd = d; best = wi; }
+                    });
+                    const b = boxes[best];
+                    const f = Math.max(0, Math.min(1, (rEm - b.s) / Math.max(0.01, b.e - b.s)));
+                    return { chord: c.chord, w: best, f: f, raw: rEm };
+                }).sort((a, b) => (a.w - b.w) || (a.f - b.f));
+                total += chords.length;
+                out.push(chords);
+            });
+            if (!total) { showSaveStatus('القسم ده مفيهوش كوردات عشان تتنسخ'); return; }
+            const ta = document.getElementById('lyrics');
+            const title = ((ta ? ta.value.split('\n')[start] : '') || '').replace('#', '').trim();
+            state.copiedChords = { lines: out, title: title };
+            render();
+            showSaveStatus('اتنسخت كوردات «' + title + '» ✓ — دوس «لصق كوردات» على القسم التاني');
+        }
+        window.copySectionChords = copySectionChords;
+
+        // لصق الكوردات المنسوخة على كلمات القسم ده: السطر رقم n ياخد كوردات السطر رقم n، كل كورد فوق نفس رقم الكلمة
+        function pasteSectionChords(start, end) {
+            const cc = state.copiedChords;
+            if (!cc || !cc.lines || !cc.lines.length) { showSaveStatus('انسخ كوردات قسم الأول'); return; }
+            const targets = secLineIds(start, end);
+            if (!targets.length) { showSaveStatus('القسم ده مفيهوش كلمات'); return; }
+            saveToHistory();
+            let applied = 0;
+            targets.forEach((t, k) => {
+                if (k >= cc.lines.length) return;
+                const src = cc.lines[k];
+                const el = lineElById(t.id);
+                const { boxes, fs } = lineWordBoxes(el);
+                if (!boxes.length) return;
+                if (!src.length) { delete state.chordMap[t.id]; applied++; return; }
+                state.chordMap[t.id] = src.map(a => {
+                    const b = boxes[Math.min(a.w, boxes.length - 1)];
+                    return { chord: a.chord, rightEm: b.s + a.f * (b.e - b.s) };
+                });
+                if (!state.lineTexts) state.lineTexts = {};
+                state.lineTexts[t.id] = el.innerText.trim();
+                applied++;
+            });
+            applyChords(); autoSave();
+            let msg = 'اتلصقت الكوردات على ' + applied + ' سطر ✓';
+            if (cc.lines.length !== targets.length) msg += ' (القسم المنسوخ ' + cc.lines.length + ' سطر والقسم ده ' + targets.length + ')';
+            showSaveStatus(msg + ' — تراجع لو مش مظبوطة');
+        }
+        window.pasteSectionChords = pasteSectionChords;
+
         function copySection(start, end) {
             const ta = document.getElementById("lyrics");
             if (!ta) return;
@@ -5722,7 +5849,14 @@
                 if (trimmed.startsWith("#")) {
                     const sec = sections.find(s => s.start === i);
                     let copyIcon = "";
-                    if (sec) { copyIcon = `<i data-lucide="copy" class="copy-section-btn hide-on-export" onclick="copySection(${sec.start}, ${sec.end})" title="نسخ هذا القسم ولصقه في مكان آخر"></i>`; }
+                    if (sec) {
+                        copyIcon = `<span class="sec-actions hide-on-export">` +
+                            `<span class="sec-act" onclick="copySection(${sec.start}, ${sec.end})" title="نسخ القسم (كلمات + كوردات) ولصقه في مكان آخر"><i data-lucide="copy" class="copy-section-btn"></i> نسخ</span>` +
+                            `<span class="sec-act" onclick="duplicateSection(${sec.start}, ${sec.end})" title="تكرار القسم تحته مباشرة بنفس الكلمات والكوردات"><i data-lucide="repeat"></i> تكرار</span>` +
+                            `<span class="sec-act" onclick="copySectionChords(${sec.start}, ${sec.end})" title="نسخ كوردات القسم فقط"><i data-lucide="music-2"></i> كوردات</span>` +
+                            (state.copiedChords ? `<span class="sec-act paste" onclick="pasteSectionChords(${sec.start}, ${sec.end})" title="لصق الكوردات المنسوخة على كلمات هذا القسم"><i data-lucide="clipboard-paste"></i> لصق كوردات</span>` : '') +
+                            `</span>`;
+                    }
                     lyricsHtml += `<div class="section-header${window.notesHasLine && window.notesHasLine(lineId) ? ' has-note' : ''}" data-line-id="${escapeHtml(lineId)}">${escapeHtml(trimmed.replace("#", ""))} ${copyIcon}</div>` + (window.notesAfterLine ? window.notesAfterLine(lineId) : '');
                 } else {
                     lyricsHtml += `<div class="line${window.notesHasLine && window.notesHasLine(lineId) ? ' has-note' : ''}" data-line-id="${escapeHtml(lineId)}" onpointerdown="handleLineClick(event, this)">${trimmed ? window.keepSpaces(escapeHtml(trimmed)) : '&nbsp;'}</div>` + (window.notesAfterLine ? window.notesAfterLine(lineId) : '');
