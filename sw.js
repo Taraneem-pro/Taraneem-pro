@@ -1,6 +1,6 @@
 // Service Worker — Taraneem Pro
 // استراتيجية: الشبكة أولاً (مع مهلة) ثم الكاش، مع تخزين مسبق لملفات التطبيق والمكتبات الخارجية للعمل بدون إنترنت.
-const CACHE_NAME = 'taraneem-pro-cache-v5';
+const CACHE_NAME = 'taraneem-pro-cache-v6';
 
 const APP_SHELL = [
     './',
@@ -57,6 +57,8 @@ function fetchWithTimeout(request, ms) {
     });
 }
 
+const CDN_SET = new Set(CDN_LIBS);
+
 self.addEventListener('fetch', event => {
     const req = event.request;
     const url = new URL(req.url);
@@ -64,34 +66,63 @@ self.addEventListener('fetch', event => {
     // نتجاهل أي حاجة مش GET وطلبات Firebase/Firestore/Auth (ليها كاش وإدارة خاصة بيها)
     if (req.method !== 'GET') return;
     if (!/^https?:$/.test(url.protocol)) return;
-    if (url.hostname.endsWith('googleapis.com') || url.hostname.endsWith('firebaseio.com')) return;
+    if (url.hostname.endsWith('googleapis.com') && url.hostname !== 'fonts.googleapis.com') return;
+    if (url.hostname.endsWith('firebaseio.com')) return;
 
     event.respondWith((async () => {
         const cache = await caches.open(CACHE_NAME);
+
+        // مكتبات خارجية بإصدار ثابت: الكاش أولاً (مفيش داعي ننتظر الشبكة، والشبكة الضعيفة كانت بتعلّق فتح التطبيق)
+        if (CDN_SET.has(req.url) || url.hostname === 'fonts.gstatic.com' || url.hostname === 'fonts.googleapis.com') {
+            const hit = await cache.match(req);
+            if (hit) return hit;
+            try {
+                const res = await fetchWithTimeout(req, 8000);
+                if (res && (res.status === 200 || res.type === 'opaque')) event.waitUntil(cache.put(req, res.clone()).catch(() => { }));
+                return res;
+            } catch (err) {
+                return Response.error();
+            }
+        }
+
+        // الصفحة نفسها: الشبكة أولاً بمهلة قصيرة، ولو اتأخرت نفتح من الكاش ونكمل التنزيل في الخلفية عشان النسخة الجديدة تتخزن
+        if (req.mode === 'navigate') {
+            const netReq = new Request(req.url, { cache: 'no-cache', credentials: 'same-origin', redirect: 'follow' });
+            const netPromise = fetch(netReq).then(res => {
+                if (res && res.status === 200 && (res.type === 'basic' || res.type === 'cors')) {
+                    const copy = res.clone();
+                    event.waitUntil(cache.put(req, copy).catch(() => { }));
+                }
+                return res;
+            });
+            try {
+                return await Promise.race([
+                    netPromise,
+                    new Promise((_, rej) => setTimeout(() => rej(new Error('network-timeout')), NETWORK_TIMEOUT_MS))
+                ]);
+            } catch (err) {
+                const cached = await cache.match(req, { ignoreSearch: true });
+                if (cached) { event.waitUntil(netPromise.catch(() => { })); return cached; }
+                const shell = await cache.match('./index.html') || await cache.match('./');
+                if (shell) { event.waitUntil(netPromise.catch(() => { })); return shell; }
+                return new Response(
+                    '<h1 style="text-align:center;margin-top:40vh;font-family:sans-serif">أنت غير متصل بالإنترنت</h1>',
+                    { headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+                );
+            }
+        }
+
+        // باقي الملفات (أيقونات، مانيفست): الشبكة أولاً بمهلة ثم الكاش
         try {
-            // مهلة قصيرة للصفحات عشان الشبكة البطيئة ماتعلّقش التطبيق
-            // الصفحات: نتخطى كاش المتصفح (no-cache) عشان أي تعديل يظهر فوراً بدل النسخة القديمة
-            const res = req.mode === 'navigate'
-                ? await fetchWithTimeout(new Request(req.url, { cache: 'no-cache', credentials: 'same-origin', redirect: 'follow' }), NETWORK_TIMEOUT_MS)
-                : (url.origin === self.location.origin ? await fetch(new Request(req, { cache: 'no-cache' })) : await fetch(req));
+            const res = await fetchWithTimeout(url.origin === self.location.origin ? new Request(req, { cache: 'no-cache' }) : req, NETWORK_TIMEOUT_MS);
             if (res && res.status === 200 && (res.type === 'basic' || res.type === 'cors')) {
                 const copy = res.clone();
                 event.waitUntil(cache.put(req, copy).catch(() => { }));
             }
             return res;
         } catch (err) {
-            // أوفلاين أو شبكة بطيئة: نرجع من الكاش (ونتجاهل ?share=... في الرابط)
-            const cached = await cache.match(req, { ignoreSearch: req.mode === 'navigate' });
-            if (cached) return cached;
-            if (req.mode === 'navigate') {
-                const shell = await cache.match('./index.html') || await cache.match('./');
-                if (shell) return shell;
-                return new Response(
-                    '<h1 style="text-align:center;margin-top:40vh;font-family:sans-serif">أنت غير متصل بالإنترنت</h1>',
-                    { headers: { 'Content-Type': 'text/html; charset=utf-8' } }
-                );
-            }
-            return Response.error();
+            const cached = await cache.match(req);
+            return cached || Response.error();
         }
     })());
 });
