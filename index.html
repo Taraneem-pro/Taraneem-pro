@@ -3610,6 +3610,12 @@
             <div style="margin-bottom: 12px;">
                 <button class="btn-primary" style="padding: 8px 16px; border-radius: 12px;" onclick="document.getElementById('smartImportFile').click()"><i data-lucide="upload"></i> اختيار ملف</button>
                 <input type="file" id="smartImportFile" accept=".txt,.cho,.crd,.chordpro,.chopro,.pro,.md,text/plain" style="display:none" onchange="loadSmartImportFile(event)">
+                <button class="btn-primary" id="btnImportImage" style="padding: 8px 16px; border-radius: 12px; margin-right: 8px;" onclick="document.getElementById('smartImportImage').click()" title="قراءة كلمات وكوردات من صورة (بدون AI خارجي)"><i data-lucide="image"></i> استيراد من صورة</button>
+                <input type="file" id="smartImportImage" accept="image/*" style="display:none" onchange="loadSmartImportImage(event)">
+            </div>
+            <div id="ocrStatus" style="display:none; margin-bottom:12px; font-size:0.9rem; line-height:1.7;">
+                <div id="ocrBarWrap" style="height:8px; border-radius:6px; background:var(--shadow-dark); overflow:hidden; margin-bottom:6px;"><div id="ocrBar" style="height:100%; width:0%; background:var(--success); transition:width .2s;"></div></div>
+                <div id="ocrMsg"></div>
             </div>
 
             <textarea id="smartImportText" placeholder="مثال:&#10;#القرار&#10;[C]يسوع [Am]بيحبك..."
@@ -5646,7 +5652,8 @@
 
                         chordsOnLine.push({
                             chord: chordName,
-                            rightEm: rightEmEstimate
+                            rightEm: rightEmEstimate,
+                            _ci: startIndex
                         });
 
                         // Remove the [Chord] bracket completely from the text
@@ -5689,6 +5696,8 @@
 
                 autoSave();
                 render();
+                // تظبيط مكان كل كورد فوق الحرف الصح (بدل التقدير)
+                try { if (window.refineImportedChords) window.refineImportedChords(); } catch (e) { }
             }
         };
 
@@ -7956,6 +7965,603 @@
     `;
     document.head.appendChild(css);
 })();
+
+/* ===========================================================
+   استيراد من صورة — الربط بالتطبيق + ضبط مكان الكوردات بدقة
+   =========================================================== */
+(function () {
+    'use strict';
+    const $ = (id) => document.getElementById(id);
+    // بعد الاستيراد: نحسب rightEm الحقيقي لكل كورد من مكان الحرف في الشاشة
+    window.refineImportedChords = function () {
+        const st = window.state; if (!st || !st.chordMap) return;
+        const lines = Array.from(document.querySelectorAll('#previewContent .line'));
+        let changed = 0;
+        lines.forEach((el) => {
+            const id = el.dataset.lineId; const list = st.chordMap[id]; if (!list || !list.some((c) => typeof c._ci === 'number')) return;
+            const tn = Array.from(el.childNodes).find((n) => n.nodeType === 3 && n.textContent.length);
+            if (!tn) return;
+            const lr = el.getBoundingClientRect(); const fs = parseFloat(getComputedStyle(el).fontSize) || 24;
+            list.forEach((c) => {
+                if (typeof c._ci !== 'number') return;
+                try {
+                    const r = document.createRange(); const ci = Math.max(0, Math.min(tn.textContent.length, c._ci));
+                    if (ci < tn.textContent.length) { r.setStart(tn, ci); r.setEnd(tn, ci + 1); const b = r.getBoundingClientRect(); if (b.width) { c.rightEm = Math.max(0, (lr.right - b.right) / fs); changed++; } }
+                    else { r.setStart(tn, ci - 1); r.setEnd(tn, ci); const b = r.getBoundingClientRect(); if (b.width) { c.rightEm = Math.max(0, (lr.right - b.left) / fs); changed++; } }
+                } catch (e) { }
+                delete c._ci;
+            });
+            // منع تراكب الكوردات القريبة من بعض (مسافة دنيا حسب طول اسم الكورد)
+            const srt = list.slice().sort((x, y) => x.rightEm - y.rightEm);
+            for (let i = 1; i < srt.length; i++) {
+                const need = srt[i - 1].rightEm + 0.62 * String(srt[i - 1].chord).length + 0.55;
+                if (srt[i].rightEm < need) srt[i].rightEm = need;
+            }
+        });
+        // أي _ci متبقية (سطور مش ظاهرة) نمسحها
+        Object.keys(st.chordMap).forEach((k) => (st.chordMap[k] || []).forEach((c) => { delete c._ci; }));
+        if (changed) { try { if (typeof applyChords === 'function') applyChords(); } catch (e) { } try { if (typeof autoSave === 'function') autoSave(); } catch (e) { } }
+    };
+
+    window.loadSmartImportImage = async function (ev) {
+        const input = ev && ev.target; const file = input && input.files && input.files[0];
+        if (!file) return;
+        const box = $('ocrStatus'), bar = $('ocrBar'), msg = $('ocrMsg'), btn = $('btnImportImage');
+        const show = (m, p, err) => { if (box) box.style.display = 'block'; if (msg) { msg.textContent = m; msg.style.color = err ? 'var(--danger, #d63031)' : ''; } if (bar && p != null) bar.style.width = Math.round(p * 100) + '%'; };
+        try {
+            if (file.size > 15 * 1024 * 1024) { window.uiAlert('الصورة كبيرة جداً (أكتر من 15MB).'); return; }
+            if (btn) btn.disabled = true;
+            show('جاري قراءة الصورة… أول مرة بتحمّل مكتبة القراءة (حوالي 5 ميجا) وبعدها بتشتغل أسرع.', 0.02);
+            const res = await window.OCRImport.run(file, (m, p) => show(m, p));
+            if (!res.chordpro.trim()) { show('ماقدرتش أقرا كلام من الصورة. جرّب صورة أوضح أو أكبر.', 1, true); return; }
+            const ta = $('smartImportText'); if (ta) ta.value = res.chordpro;
+            const fill = (id, v) => { const el = $(id); if (el && v && !el.value.trim()) { el.value = v; return true; } return false; };
+            fill('title', res.title);
+            if (fill('key', res.key)) window.state.originalKey = res.key;
+            let note = 'تمت القراءة: ' + res.stats.rows + ' سطر و' + res.stats.chords + ' كورد في ' + Math.max(1, Math.round(res.stats.ms / 1000)) + ' ثانية.';
+            if (res.keyGuessed && res.key) note += ' السلم (' + res.key + ') تقديري من أول كورد.';
+            if (res.warnings && res.warnings.length) note += ' ⚠️ ' + res.warnings.join(' ');
+            if (res.lowWords && res.lowWords.length) note += ' كلمات محتاجة مراجعة: ' + res.lowWords.slice(0, 15).join('، ') + '.';
+            note += ' راجع النص وصحّح الغلطات (قراءة التشكيل بتغلط كتير) وبعدين اضغط «استيراد و تطبيق».';
+            show(note, 1);
+        } catch (e) {
+            console.error(e);
+            show((e && e.message) || 'حصلت مشكلة في قراءة الصورة.', 1, true);
+        } finally { if (btn) btn.disabled = false; if (input) input.value = ''; }
+    };
+})();
+
+/* ===========================================================
+   Taraneem Pro — استيراد ترنيمة من صورة (OCR داخل المتصفح، بدون أي AI خارجي)
+   - بيستخدم Tesseract.js (بيتحمّل أول مرة بس من CDN وبعدها بيتخزّن).
+   - لو الكوردات ملونة (أخضر/أزرق...) بيفصلها عن الكلمات بالألوان؛ لو بنفس اللون بيقرا الصورة كلها ويصنّف.
+   - الناتج: {title, key, rows, chordpro, mode, stats} — نص ChordPro للمراجعة قبل الإدخال.
+   =========================================================== */
+(function () {
+    'use strict';
+    const CFG = () => Object.assign({
+        script: 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js',
+        workerPath: 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/worker.min.js',
+        corePath: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@5/',
+        langPath: 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/ara/4.0.0_best_int',   // ara
+        langPathEng: 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng/4.0.0_best_int', // eng
+        sameLangPath: null, // للاختبار المحلي: مجلد واحد فيه ara و eng
+        cacheMethod: 'write'
+    }, window.OCR_CFG || {});
+
+    const AR_RE = /[\u0600-\u06FF]/;
+    const DIAC_RE = /[\u064B-\u065F\u0670\u06D6-\u06ED\u0640\u200E\u200F\u202A-\u202E]/g;
+    const stripDiac = (s) => String(s || '').replace(DIAC_RE, '');
+
+    /* ---------------- تحميل المكتبة ---------------- */
+    function loadScript(src) {
+        return new Promise((res, rej) => {
+            const s = document.createElement('script');
+            s.src = src; s.async = true; s.onload = res; s.onerror = () => rej(new Error('تعذّر تحميل مكتبة القراءة — محتاج إنترنت أول مرة'));
+            document.head.appendChild(s);
+        });
+    }
+    async function ensureTesseract() {
+        if (window.Tesseract) return;
+        await loadScript(CFG().script);
+        if (!window.Tesseract) throw new Error('مكتبة القراءة ماتحمّلتش');
+    }
+    async function mkWorker(lang, params) {
+        const c = CFG();
+        const langPath = c.sameLangPath || (lang === 'eng' ? c.langPathEng : c.langPath);
+        const w = await Tesseract.createWorker(lang, 1, {
+            workerPath: c.workerPath, corePath: c.corePath, langPath: langPath, gzip: true, cacheMethod: c.cacheMethod
+        });
+        if (params) await w.setParameters(params);
+        return w;
+    }
+
+    /* ---------------- الكوردات ---------------- */
+    const CH_PIECE = /^[A-G](?:#|b|♯|♭)?(?:maj|min|dim|aug|sus|add|m|M|\+|°|ø)?\d{0,2}(?:(?:sus|add|maj|b|#)\d{1,2})*(?:\/[A-G](?:#|b)?)?/;
+    function tokenizeChords(raw) {
+        let s = String(raw || '').replace(/[()\s|]/g, '').replace(/♯/g, '#').replace(/♭/g, 'b');
+        if (/^[86]/.test(s)) s = (s[0] === '8' ? 'B' : 'G') + s.slice(1);
+        const out = []; let guard = 0;
+        while (s && guard++ < 20) {
+            const m = CH_PIECE.exec(s);
+            if (m && m[0]) { out.push({ chord: m[0], len: m[0].length }); s = s.slice(m[0].length); }
+            else s = s.slice(1);
+        }
+        return out;
+    }
+
+    function strictChords(raw) {
+        let s = String(raw || '').replace(/[()\s|]/g, '').replace(/♯/g, '#').replace(/♭/g, 'b');
+        if (!s) return null;
+        if (/^[86]/.test(s)) s = (s[0] === '8' ? 'B' : 'G') + s.slice(1);
+        const out = []; let guard = 0;
+        while (s && guard++ < 20) { const m = CH_PIECE.exec(s); if (!m || !m[0]) return null; out.push({ chord: m[0], len: m[0].length }); s = s.slice(m[0].length); }
+        return out;
+    }
+    /* ---------------- الصورة والطبقات ---------------- */
+    function loadImage(file) {
+        return new Promise((res, rej) => {
+            const url = (typeof file === 'string') ? file : URL.createObjectURL(file);
+            const img = new Image();
+            img.onload = () => res(img);
+            img.onerror = () => rej(new Error('الصورة مش مفهومة، جرّب صورة تانية (JPG/PNG)'));
+            img.src = url;
+        });
+    }
+    function buildLayers(img) {
+        const s = Math.max(1, Math.min(5, 2400 / Math.max(img.width, img.height)));
+        const W = Math.round(img.width * s), H = Math.round(img.height * s);
+        const c = document.createElement('canvas'); c.width = W; c.height = H;
+        const x = c.getContext('2d', { willReadFrequently: true });
+        x.fillStyle = '#fff'; x.fillRect(0, 0, W, H);
+        x.imageSmoothingQuality = 'high'; x.drawImage(img, 0, 0, W, H);
+        const d = x.getImageData(0, 0, W, H).data;
+        const hist = new Map();
+        for (let i = 0; i < d.length; i += 28) { const k = (d[i] >> 4) << 8 | (d[i + 1] >> 4) << 4 | (d[i + 2] >> 4); hist.set(k, (hist.get(k) || 0) + 1); }
+        let bk = 0, bc = 0; hist.forEach((v, k) => { if (v > bc) { bc = v; bk = k; } });
+        const bg = [((bk >> 8) & 15) * 17, ((bk >> 4) & 15) * 17, (bk & 15) * 17];
+        const mk = () => { const cc = document.createElement('canvas'); cc.width = W; cc.height = H; const cx = cc.getContext('2d'); const id = cx.createImageData(W, H); return { cc, cx, id, o: id.data, m: new Uint8Array(W * H) }; };
+        const A = mk(), B = mk(), F = mk();
+        let ink = 0, col = 0;
+        const N = W * H; const DD = new Uint8Array(N), CH = new Uint8Array(N), CM = new Uint8Array(N);
+        for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+            const dd = Math.max(Math.abs(d[i] - bg[0]), Math.abs(d[i + 1] - bg[1]), Math.abs(d[i + 2] - bg[2]));
+            const ch = Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]);
+            DD[p] = dd; CH[p] = ch;
+            if (dd > 90) { ink++; if (ch > 50) col++; }
+            if (dd > 70 && ch > 45) CM[p] = 1;
+        }
+        // توسيع قناع الملوّن بـ 2 بكسل عشان حواف الكوردات ماتدخلش في طبقة الكلمات
+        const DL = new Uint8Array(N);
+        if (col > 0) {
+            const r = Math.max(2, Math.round(s * 1.4) + 1);
+            const T = new Uint8Array(N);
+            for (let y = 0; y < H; y++) { const o = y * W; let last = -1e9; for (let x = 0; x < W; x++) { if (CM[o + x]) last = x; if (x - last <= r) T[o + x] = 1; } last = 1e9; for (let x = W - 1; x >= 0; x--) { if (CM[o + x]) last = x; if (last - x <= r) T[o + x] = 1; } }
+            for (let x = 0; x < W; x++) { let last = -1e9; for (let y = 0; y < H; y++) { if (T[y * W + x]) last = y; if (y - last <= r) DL[y * W + x] = 1; } last = 1e9; for (let y = H - 1; y >= 0; y--) { if (T[y * W + x]) last = y; if (last - y <= r) DL[y * W + x] = 1; } }
+        }
+        for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+            const v = 255 - Math.min(255, Math.max(0, DD[p] - 40) * 2.2) | 0;
+            [A, B, F].forEach((L) => { L.o[i] = L.o[i + 1] = L.o[i + 2] = 255; L.o[i + 3] = 255; });
+            F.o[i] = F.o[i + 1] = F.o[i + 2] = v; if (v < 140) F.m[p] = 1;
+            if (DL[p]) { if (CM[p] || DD[p] > 70) { A.o[i] = A.o[i + 1] = A.o[i + 2] = v; if (v < 140) A.m[p] = 1; } }
+            else { B.o[i] = B.o[i + 1] = B.o[i + 2] = v; if (v < 140) B.m[p] = 1; }
+        }
+        [A, B, F].forEach((L) => L.cx.putImageData(L.id, 0, 0));
+        return { W, H, s, bg, colFrac: col / Math.max(1, ink), chord: A, lyric: B, full: F };
+    }
+    function cropCanvas(src, x0, y0, x1, y1, pad) {
+        pad = pad == null ? 14 : pad;
+        const w = Math.max(1, x1 - x0), h = Math.max(1, y1 - y0);
+        const c = document.createElement('canvas'); c.width = w + pad * 2; c.height = h + pad * 2;
+        const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+        x.drawImage(src, x0, y0, w, h, pad, pad, w, h);
+        return { canvas: c, pad };
+    }
+
+    function upscaleCrop(canvas, contentH, target) {
+        const f = Math.min(4, (target || 46) / Math.max(1, contentH));
+        if (f <= 1.15) return canvas;
+        const c = document.createElement('canvas'); c.width = Math.round(canvas.width * f); c.height = Math.round(canvas.height * f);
+        const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.imageSmoothingQuality = 'high'; x.drawImage(canvas, 0, 0, c.width, c.height);
+        return c;
+    }
+    /* ---------------- تقطيع صفوف وأعمدة ---------------- */
+    function rowBands(L, W, H, x0, x1, y0, y1, frac) {
+        x0 = Math.max(0, x0 | 0); x1 = Math.min(W, x1 | 0); y0 = Math.max(0, y0 | 0); y1 = Math.min(H, y1 | 0);
+        const proj = new Float32Array(y1 - y0); let mx = 0;
+        for (let y = y0; y < y1; y++) { let n = 0; const o = y * W; for (let x = x0; x < x1; x++) n += L.m[o + x]; proj[y - y0] = n; if (n > mx) mx = n; }
+        const thr = Math.max(2, mx * (frac || 0.012)); const out = []; let st = -1;
+        for (let i = 0; i < proj.length; i++) { const on = proj[i] > thr; if (on && st < 0) st = i; if (!on && st >= 0) { out.push([y0 + st, y0 + i]); st = -1; } }
+        if (st >= 0) out.push([y0 + st, y1]);
+        // دمج الشرائح القريبة (علامات التشكيل/همزات بتتفصل عن الجسم) وحذف الشرائح الرفيعة جدًا
+        const merged = [];
+        out.forEach((b) => {
+            const last = merged[merged.length - 1];
+            if (last) { const h1 = last[1] - last[0], h2 = b[1] - b[0], big = Math.max(h1, h2), small = Math.min(h1, h2); if (small < big * 0.3 && b[0] - last[1] <= big * 0.1 + 3) { last[1] = b[1]; return; } }
+            merged.push(b.slice());
+        });
+        const hs = merged.map((b) => b[1] - b[0]).sort((a, b) => a - b); const med = hs.length ? hs[hs.length >> 1] : 0;
+        return merged.filter((b) => b[1] - b[0] > Math.max(8, med * 0.35));
+    }
+    function colSegments(L, W, x0, x1, y0, y1, gap) {
+        const proj = []; for (let x = x0; x < x1; x++) { let n = 0; for (let y = y0; y < y1; y++) n += L.m[y * W + x]; proj.push(n); }
+        const out = []; let st = -1, last = -1;
+        for (let i = 0; i < proj.length; i++) {
+            if (proj[i] > 0) { if (st < 0) st = i; last = i; }
+            else if (st >= 0 && i - last > gap) { out.push([x0 + st, x0 + last + 1]); st = -1; }
+        }
+        if (st >= 0) out.push([x0 + st, x0 + last + 1]);
+        return out.filter((s) => s[1] - s[0] > 3);
+    }
+
+    /* ---------------- OCR ---------------- */
+    async function ocrChordTokens(wEng, L, lay, band, onTick) {
+        const [y0, y1] = band; const h = y1 - y0;
+        const segs = colSegments(L, lay.W, 0, lay.W, y0, y1, Math.max(6, Math.round(h * 0.45)));
+        const tokens = [];
+        for (const sg of segs) {
+            if (sg[1] - sg[0] < h * 0.25) continue; // نقطة/خط صغير
+            const { canvas } = cropCanvas(L.cc, sg[0], y0, sg[1], y1, 14);
+            const r = await wEng.recognize(upscaleCrop(canvas, h));
+            const raw = (r.data.text || '').trim();
+            const tk = tokenizeChords(raw);
+            if (!tk.length) { onTick && onTick(); continue; }
+            const total = tk.reduce((a, t) => a + t.len, 0); let acc = 0;
+            tk.forEach((t) => {
+                const a = sg[0] + (sg[1] - sg[0]) * (acc / total), b = sg[0] + (sg[1] - sg[0]) * ((acc + t.len) / total);
+                tokens.push({ chord: t.chord, x0: a, x1: b, raw });
+                acc += t.len;
+            });
+            onTick && onTick();
+        }
+        return tokens;
+    }
+    function cleanWords(words, ox, oy) {
+        const out = [];
+        words.forEach((w) => {
+            let t = stripDiac(w.text).replace(/[\u200E\u200F]/g, '').trim();
+            if (!t) return;
+            const hasAr = AR_RE.test(t), hasDig = /\d/.test(t);
+            if (!hasAr && !hasDig) { if (!/^[()؟?!.,،:؛"'-]+$/.test(t)) return; }
+            if (!hasAr && !hasDig && t.length < 1) return;
+            out.push({ t, x0: w.bbox.x0 + ox, x1: w.bbox.x1 + ox, y0: w.bbox.y0 + oy, y1: w.bbox.y1 + oy, c: w.confidence });
+        });
+        out.sort((a, b) => b.x1 - a.x1); // يمين لشمال
+        return out;
+    }
+    // ضغط الكشيدة (خط التطويل الأفقي الطويل) لأن Tesseract بيتلخبط معاها
+    function compressKashida(canvas, bandH) {
+        const w = canvas.width, h = canvas.height; const x = canvas.getContext('2d', { willReadFrequently: true });
+        const d = x.getImageData(0, 0, w, h).data;
+        const cnt = new Uint16Array(w);
+        for (let cx = 0; cx < w; cx++) { let n = 0; for (let y = 0; y < h; y++) if (d[(y * w + cx) * 4] < 140) n++; cnt[cx] = n; }
+        const thin = Math.max(3, Math.round(bandH * 0.16)), minRun = Math.round(bandH * 0.9), keep = Math.round(bandH * 0.28);
+        const segs = []; let pos = 0; let i = 0;
+        while (i < w) {
+            if (cnt[i] > 0 && cnt[i] <= thin) {
+                let j = i; while (j < w && cnt[j] > 0 && cnt[j] <= thin) j++;
+                if (j - i >= minRun) { segs.push([pos, i + Math.round(keep / 2)]); pos = j - Math.round(keep / 2); i = j; continue; }
+                i = j; continue;
+            }
+            i++;
+        }
+        if (!segs.length) return null;
+        segs.push([pos, w]);
+        const nw = segs.reduce((a, sg) => a + (sg[1] - sg[0]), 0);
+        const c = document.createElement('canvas'); c.width = nw; c.height = h; const cx = c.getContext('2d');
+        cx.fillStyle = '#fff'; cx.fillRect(0, 0, nw, h);
+        let dst = 0; const map = [];
+        segs.forEach((sg) => { cx.drawImage(canvas, sg[0], 0, sg[1] - sg[0], h, dst, 0, sg[1] - sg[0], h); map.push({ s0: sg[0], s1: sg[1], d0: dst }); dst += sg[1] - sg[0]; });
+        return { canvas: c, toSrc: (xx) => { for (let k = 0; k < map.length; k++) { const m = map[k]; if (xx < m.d0 + (m.s1 - m.s0) || k === map.length - 1) return m.s0 + (xx - m.d0); } return xx; } };
+    }
+    async function ocrCell(wAra, wLat, L, lay, x0, y0, x1, y1) {
+        const { canvas, pad } = cropCanvas(L.cc, x0, y0, x1, y1, 16);
+        const comp = compressKashida(canvas, y1 - y0);
+        const target = comp ? comp.canvas : canvas;
+        const fix = (words) => { if (comp) words.forEach((w) => { w.bbox = { x0: comp.toSrc(w.bbox.x0), x1: comp.toSrc(w.bbox.x1), y0: w.bbox.y0, y1: w.bbox.y1 }; }); return words; };
+        await wAra.setParameters({ tessedit_pageseg_mode: '7' });
+        let r = await wAra.recognize(target);
+        if (!(r.data.words || []).length) { await wAra.setParameters({ tessedit_pageseg_mode: '13' }); r = await wAra.recognize(target); }
+        let words = cleanWords(fix(r.data.words || []), x0 - pad, y0 - pad);
+        const arLetters = words.reduce((a, w) => a + (w.t.match(/[\u0600-\u06FF]/g) || []).length, 0);
+        if (arLetters < 2 && wLat) {
+            const r2 = await wLat.recognize(target);
+            const txt = (r2.data.text || '').replace(/[^A-Za-z ]/g, ' ').replace(/\s+/g, ' ').trim();
+            if (/^[A-Za-z]{3,}( [A-Za-z]{2,})?$/.test(txt) && (r2.data.words || []).reduce((a, w) => a + w.confidence, 0) / Math.max(1, (r2.data.words || []).length) > 55) {
+                const bb = (r2.data.words || []).map((w) => w.bbox);
+                words = [{ t: txt, latin: true, x0: x0 - pad + Math.min.apply(null, bb.map((b) => b.x0)), x1: x0 - pad + Math.max.apply(null, bb.map((b) => b.x1)), y0, y1, c: 80 }];
+            }
+        }
+        return words;
+    }
+
+    const HEADER_RE = /^(?:\(|\[)?\s*(?:المقطع|مقطع|القرار|قرار|الكورس|كورس|الجواب|جواب|بيت|البيت|الختام|ختام|المقدمة|مقدمة|الجسر|جسر|التمهيد|تمهيد|العدد|الكورال|كورال|chorus|verse|bridge|intro|outro|pre-?chorus|interlude|music|instrumental|tag)(?![\u0600-\u06FFa-z])/i;
+    const AR_HEADERS = ['المقطع', 'مقطع', 'القرار', 'قرار', 'الكورس', 'كورس', 'الجواب', 'جواب', 'بيت', 'البيت', 'الختام', 'ختام', 'المقدمة', 'مقدمة', 'الجسر', 'جسر', 'التمهيد', 'تمهيد', 'العدد', 'الكورال', 'كورال', 'اللازمة', 'لازمة'];
+    function lev(a, b) { const m = a.length, n = b.length; const d = []; for (let i = 0; i <= m; i++) { d[i] = [i]; } for (let j = 1; j <= n; j++) d[0][j] = j; for (let i = 1; i <= m; i++) for (let j = 1; j <= n; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); return d[m][n]; }
+    function isHeaderText(text) {
+        const t = String(text || '').replace(/^[(\[\s]+|[)\]\s]+$/g, '');
+        if (HEADER_RE.test(t)) return true;
+        const ws = t.split(/\s+/).filter(Boolean); if (!ws.length || ws.length > 3) return false;
+        const f = ws[0].replace(/[()\[\]:،.]/g, '');
+        if (!AR_RE.test(f)) return false;
+        const restOk = ws.slice(1).every((w) => /^[\d٠-٩()\[\]:.]+$/.test(w) || w.length <= 2);
+        return restOk && AR_HEADERS.some((h) => lev(f, h) <= (h.length >= 5 ? 1 : 0) && Math.abs(f.length - h.length) <= 1);
+    }
+    function canonHeader(text) {
+        const t = String(text || '').replace(/^[(\[]\s*|\s*[)\]]$/g, '').trim();
+        const ws = t.split(/\s+/); const f = ws[0].replace(/[()\[\]:،.]/g, '');
+        let best = null, bd = 9;
+        AR_HEADERS.forEach((h) => { const d = lev(f, h); if (d < bd && Math.abs(f.length - h.length) <= 1 && d <= (h.length >= 5 ? 1 : 0)) { bd = d; best = h; } });
+        if (best) ws[0] = best;
+        return ws.join(' ');
+    }
+    const JUNK_RE = /(www\.|http|\.org|\.com|\.net)/i;
+
+    /* ---------------- تجميع الصفوف ---------------- */
+    function median(a) { const s = a.slice().sort((x, y) => x - y); return s.length ? s[s.length >> 1] : 0; }
+
+    function assemble(chordBands, lyricBands) {
+        const items = [];
+        chordBands.forEach((b) => items.push({ kind: 'chord', y0: b.y0, y1: b.y1, tokens: b.tokens }));
+        lyricBands.forEach((b) => items.push({ kind: 'lyric', y0: b.y0, y1: b.y1, cells: b.cells }));
+        items.sort((a, b) => (a.y0 + a.y1) - (b.y0 + b.y1));
+        const lyricH = median(lyricBands.filter((b) => b.cells.some((c) => c.words.length)).map((b) => b.y1 - b.y0)) || 40;
+        // عنوان الأغنية
+        let title = '';
+        const firstChordY = chordBands.length ? Math.min.apply(null, chordBands.map((b) => b.y0)) : 1e9;
+        const cand = lyricBands.filter((b) => b.y1 <= firstChordY + 4 && b.cells.length === 1 && !/[\d]/.test(b.cells[0].text) && !b.cells.some((c) => JUNK_RE.test(c.text)) && b.cells.some((c) => AR_RE.test(c.text)))
+            .filter((b) => (b.y1 - b.y0) >= lyricH * 1.3 && !b.cells.some((c) => isHeaderText(c.text)));
+        let titleBand = null;
+        if (cand.length) { titleBand = cand.reduce((a, b) => ((b.y1 - b.y0) > (a.y1 - a.y0) ? b : a)); title = titleBand.cells.map((c) => c.text).join(' ').trim(); }
+        const rows = [];
+        let pendingChord = null;
+        const flushChordOnly = () => {
+            if (pendingChord) {
+                const tk = pendingChord.tokens.slice().sort((a, b) => b.x1 - a.x1);
+                if (tk.length) rows.push({ type: 'chords', chords: tk.map((t) => t.chord) });
+                pendingChord = null;
+            }
+        };
+        let titleKey = '';
+        items.forEach((it) => {
+            if (it.kind === 'chord') {
+                if (titleBand && it.y1 > titleBand.y0 - 4 && it.y0 < titleBand.y1 + 4) { if (it.tokens[0] && !titleKey) titleKey = it.tokens[0].chord; return; }
+                flushChordOnly(); pendingChord = it; return;
+            }
+            if ((titleBand && it.y0 === titleBand.y0 && it.y1 === titleBand.y1) || it.cells.some((c) => JUNK_RE.test(c.text))) { return; }
+            const cells = it.cells.filter((c) => c.words.length);
+            if (!cells.length) return;
+            const isHeader = cells.length === 1 && isHeaderText(cells[0].text) && cells[0].words.length <= 4;
+            const isLatinOnly = false;
+            if (isHeader) { flushChordOnly(); rows.push({ type: 'header', text: canonHeader(cells[0].text) }); return; }
+            const sorted = cells.slice().sort((a, b) => b.x1 - a.x1);
+            const toks = pendingChord ? pendingChord.tokens : [];
+            const mg = (it.y1 - it.y0) * 0.6;
+            sorted.forEach((c) => {
+                const mine = toks.filter((t) => {
+                    const cx = (t.x0 + t.x1) / 2;
+                    if (cx >= c.x0 - mg && cx <= c.x1 + mg) {
+                        // لو الكورد جوا خلية تانية أقرب، مايتحسبش هنا
+                        const other = sorted.find((o) => o !== c && cx >= o.x0 - 2 && cx <= o.x1 + 2);
+                        return !other || (c.x0 - mg <= cx && cx <= c.x1 + mg && (cx >= c.x0 && cx <= c.x1));
+                    }
+                    return false;
+                });
+                rows.push({ type: 'lyric', words: c.words, chords: mine });
+                mine.forEach((t) => { t._used = true; });
+            });
+            if (pendingChord) {
+                // كوردات بعيدة عن أي خلية: نلزقها في أقرب خلية
+                toks.filter((t) => !t._used).forEach((t) => {
+                    const cx = (t.x0 + t.x1) / 2; let best = null, bd = 1e9;
+                    sorted.forEach((c) => { const d = cx < c.x0 ? c.x0 - cx : cx > c.x1 ? cx - c.x1 : 0; if (d < bd) { bd = d; best = c; } });
+                    const row = rows.slice(-sorted.length).find((r) => r.words === (best && best.words));
+                    if (row) row.chords.push(t);
+                });
+                pendingChord = null;
+            }
+        });
+        flushChordOnly();
+        let key = titleKey;
+        if (!key) { const fr = rows.find((r) => (r.type === 'lyric' && r.chords.length) || r.type === 'chords'); if (fr) key = fr.type === 'chords' ? fr.chords[0] : fr.chords.slice().sort((a, b) => b.x1 - a.x1)[0].chord; }
+        return { title, key, keyGuessed: !titleKey, rows };
+    }
+
+    /* ---------------- ChordPro ---------------- */
+    function lyricRowToLine(r) {
+        const words = r.words.map((w) => w.t);
+        const ins = words.map(() => []);
+        r.chords.slice().sort((a, b) => ((b.x0 + b.x1) - (a.x0 + a.x1))).forEach((ch) => {
+            const cx = (ch.x0 + ch.x1) / 2;
+            let wi = -1, bd = 1e9;
+            r.words.forEach((w, i) => { const d = cx > w.x1 ? cx - w.x1 : cx < w.x0 ? w.x0 - cx : 0; if (d < bd) { bd = d; wi = i; } });
+            const w = r.words[wi];
+            const f = Math.max(0, Math.min(1, (w.x1 - cx) / Math.max(1, w.x1 - w.x0)));
+            let ci = Math.round(f * words[wi].length);
+            if (cx > w.x1) ci = 0; if (cx < w.x0) ci = words[wi].length;
+            ins[wi].push({ ci, chord: ch.chord });
+        });
+        return words.map((t, i) => {
+            if (!ins[i].length) return t;
+            const sorted = ins[i].slice().sort((a, b) => a.ci - b.ci);
+            let out = '', pos = 0;
+            sorted.forEach((x) => { out += t.slice(pos, x.ci) + '[' + x.chord + ']'; pos = x.ci; });
+            return out + t.slice(pos);
+        }).join(' ');
+    }
+    function toChordPro(parsed) {
+        const lines = [];
+        parsed.rows.forEach((r) => {
+            if (r.type === 'header') { if (lines.length && lines[lines.length - 1] !== '') lines.push(''); lines.push('# ' + r.text); }
+            else if (r.type === 'chords') lines.push(r.chords.join(' '));
+            else lines.push(lyricRowToLine(r));
+        });
+        return lines.join('\n');
+    }
+
+    /* ---------------- وضع "الكوردات بنفس لون الكلمات": صفحة كاملة ---------------- */
+    async function fallbackPipeline(lay, onProg) {
+        onProg && onProg('قراءة الصورة كاملة…', 0.35);
+        const w = await mkWorker('ara+eng', { tessedit_pageseg_mode: '11', preserve_interword_spaces: '1' });
+        const r = await w.recognize(lay.full.cc);
+        await w.terminate();
+        const chordTokens = [], lyricWords = [];
+        (r.data.words || []).forEach((wd) => {
+            const raw = (wd.text || '').trim(); if (!raw) return;
+            const b = wd.bbox;
+            if (!AR_RE.test(raw) && /^[A-G()#b0-9a-z/+|-]+$/.test(raw) && /[A-G]/.test(raw)) {
+                const tk = tokenizeChords(raw);
+                const total = tk.reduce((a, t) => a + t.len, 0); let acc = 0;
+                if (tk.length && total >= raw.replace(/[()|]/g, '').length - 1) {
+                    tk.forEach((t) => { chordTokens.push({ chord: t.chord, x0: b.x0 + (b.x1 - b.x0) * acc / total, x1: b.x0 + (b.x1 - b.x0) * (acc + t.len) / total, y0: b.y0, y1: b.y1 }); acc += t.len; });
+                }
+                return;
+            }
+            const cw = cleanWords([wd], 0, 0)[0]; if (cw && AR_RE.test(cw.t) || (cw && /\d/.test(cw.t))) lyricWords.push(cw);
+        });
+        // تجميع كلمات الكلمات في أسطر حسب المركز الرأسي
+        const hs = median(lyricWords.map((w) => w.y1 - w.y0)) || 40;
+        lyricWords.sort((a, b) => ((a.y0 + a.y1) / 2) - ((b.y0 + b.y1) / 2));
+        const lines = [];
+        lyricWords.forEach((w) => {
+            const cy = (w.y0 + w.y1) / 2; const ln = lines.find((l) => Math.abs(l.cy - cy) < hs * 0.55);
+            if (ln) { ln.ws.push(w); ln.cy = (ln.cy * (ln.ws.length - 1) + cy) / ln.ws.length; } else lines.push({ cy, ws: [w] });
+        });
+        const lyricBands = lines.sort((a, b) => a.cy - b.cy).map((l) => {
+            const ws = l.ws.sort((a, b) => b.x1 - a.x1);
+            const y0 = Math.min.apply(null, ws.map((w) => w.y0)), y1 = Math.max.apply(null, ws.map((w) => w.y1));
+            // تقسيم لخلايا لو في فجوة كبيرة
+            const cells = []; let cur = null;
+            ws.forEach((w) => { if (cur && cur.x0 - w.x1 > hs * 2.2) { cells.push(cur); cur = null; } if (!cur) cur = { words: [], x0: w.x0, x1: w.x1 }; cur.words.push(w); cur.x0 = Math.min(cur.x0, w.x0); cur.x1 = Math.max(cur.x1, w.x1); });
+            if (cur) cells.push(cur);
+            cells.forEach((c) => { c.text = c.words.map((w) => w.t).join(' '); });
+            return { y0, y1, cells };
+        });
+        chordTokens.sort((a, b) => ((a.y0 + a.y1) / 2) - ((b.y0 + b.y1) / 2));
+        const ch = []; const hc = median(chordTokens.map((t) => t.y1 - t.y0)) || 40;
+        chordTokens.forEach((t) => { const cy = (t.y0 + t.y1) / 2; const b = ch.find((x) => Math.abs(x.cy - cy) < hc * 0.6); if (b) { b.tokens.push(t); b.y0 = Math.min(b.y0, t.y0); b.y1 = Math.max(b.y1, t.y1); } else ch.push({ cy, y0: t.y0, y1: t.y1, tokens: [t] }); });
+        return { chordBands: ch, lyricBands, nChords: chordTokens.length };
+    }
+
+    async function monoRowPipeline(lay, onProg) {
+        const { W, H } = lay; const L = lay.full;
+        onProg && onProg('قراءة الصفوف…', 0.3);
+        const wEng = await mkWorker('eng', { tessedit_pageseg_mode: '7', tessedit_char_whitelist: 'ABCDEFGabdgijmnsu#/0123456789+()' });
+        const wAra = await mkWorker('ara', { tessedit_pageseg_mode: '7' });
+        const wLat = await mkWorker('eng', { tessedit_pageseg_mode: '7' });
+        const bands = rowBands(L, W, H, 0, W, 0, H, 0.012);
+        const chordBands = [], lyricBands = [];
+        const bh = median(bands.map((b) => b[1] - b[0])) || 40;
+        for (let i = 0; i < bands.length; i++) {
+            const [y0, y1] = bands[i]; const h = y1 - y0;
+            const segs = colSegments(L, W, 0, W, y0, y1, Math.max(6, Math.round(h * 0.45)));
+            let ok = segs.length > 0 && segs.length <= 16, tokens = [];
+            if (ok) {
+                const pad = 20;
+                const { canvas } = cropCanvas(L.cc, 0, y0, W, y1, pad);
+                const up = upscaleCrop(canvas, h); const f = up.width / canvas.width;
+                const r = await wEng.recognize(up);
+                const ws = (r.data.words || []).filter((w) => (w.text || '').trim());
+                let junk = 0;
+                ws.forEach((w) => {
+                    const tk = strictChords(w.text);
+                    if (!tk) { if ((w.text.match(/[A-Za-z0-9]/g) || []).length >= 2) junk++; return; }
+                    const total = tk.reduce((a, t) => a + t.len, 0); let acc = 0;
+                    const bx0 = w.bbox.x0 / f - pad, bx1 = w.bbox.x1 / f - pad;
+                    tk.forEach((t) => { tokens.push({ chord: t.chord, x0: bx0 + (bx1 - bx0) * acc / total, x1: bx0 + (bx1 - bx0) * (acc + t.len) / total }); acc += t.len; });
+                });
+                if (junk > 0 || !tokens.length) ok = false;
+            }
+            if (ok && tokens.length) { chordBands.push({ y0, y1, tokens }); }
+            else {
+                const lsegs = colSegments(L, W, 0, W, y0, y1, Math.max(30, Math.round(h * 2.2)));
+                const cells = [];
+                for (const sg of lsegs) {
+                    const words = await ocrCell(wAra, wLat, L, lay, sg[0], y0, sg[1], y1);
+                    const arN = words.reduce((a, w) => a + (w.t.match(/[\u0600-\u06FF]/g) || []).length, 0);
+                    const avgC = words.reduce((a, w) => a + (w.c || 0), 0) / Math.max(1, words.length);
+                    if (!words.length || (!words.some((w) => w.latin) && (arN < 3 || (avgC < 45 && arN < 8)))) continue;
+                    cells.push({ x0: sg[0], x1: sg[1], words, text: words.map((w) => w.t).join(' ') });
+                }
+                if (cells.length) lyricBands.push({ y0, y1, cells });
+            }
+            onProg && onProg('قراءة الصفوف…', 0.3 + 0.65 * (i + 1) / bands.length);
+        }
+        await wEng.terminate(); await wAra.terminate(); await wLat.terminate();
+        return { chordBands, lyricBands };
+    }
+
+    /* ---------------- التشغيل ---------------- */
+    async function run(file, onProg) {
+        const prog = (m, p) => { try { onProg && onProg(m, p); } catch (e) { } };
+        prog('تحميل مكتبة القراءة…', 0.02);
+        await ensureTesseract();
+        const img = await loadImage(file);
+        prog('تجهيز الصورة…', 0.08);
+        const lay = buildLayers(img);
+        const { W, H } = lay;
+        const t0 = Date.now();
+        let mode = 'color', chordBands = [], lyricBands = [], warnings = [];
+        // 1) محاولة الفصل باللون
+        let colorOk = false;
+        let wEng = null, wAra = null, wLat = null;
+        if (lay.colFrac > 0.02) {
+            prog('قراءة الكوردات…', 0.12);
+            wEng = await mkWorker('eng', { tessedit_pageseg_mode: '7', tessedit_char_whitelist: 'ABCDEFGabdgijmnsu#/0123456789+()' });
+            const bands = rowBands(lay.chord, W, H, 0, W, 0, H, 0.02);
+            let tries = 0, valid = 0; const trial = [];
+            for (let i = 0; i < bands.length; i++) {
+                const tk = await ocrChordTokens(wEng, lay.chord, lay, bands[i]);
+                trial.push({ y0: bands[i][0], y1: bands[i][1], tokens: tk });
+                tries += Math.max(tk.length, 1); valid += tk.length;
+                prog('قراءة الكوردات…', 0.12 + 0.25 * (i + 1) / Math.max(1, bands.length));
+            }
+            const nTok = trial.reduce((a, b) => a + b.tokens.length, 0);
+            colorOk = nTok >= 3 && valid / Math.max(1, bands.length) >= 1.5;
+            if (colorOk) chordBands = trial.filter((b) => b.tokens.length);
+        }
+        if (colorOk) {
+            prog('قراءة الكلمات…', 0.4);
+            wAra = await mkWorker('ara', { tessedit_pageseg_mode: '7' });
+            wLat = await mkWorker('eng', { tessedit_pageseg_mode: '7' });
+            const bands = rowBands(lay.lyric, W, H, 0, W, 0, H, 0.012);
+            const bh = median(bands.map((b) => b[1] - b[0])) || 40;
+            for (let i = 0; i < bands.length; i++) {
+                const [y0, y1] = bands[i];
+                const segs = colSegments(lay.lyric, W, 0, W, y0, y1, Math.max(30, Math.round(bh * 2.2)));
+                const cells = [];
+                for (const sg of segs) {
+                    const words = await ocrCell(wAra, wLat, lay.lyric, lay, sg[0], y0, sg[1], y1);
+                    const arN = words.reduce((a, w) => a + (w.t.match(/[\u0600-\u06FF]/g) || []).length, 0);
+                    const avgC = words.reduce((a, w) => a + (w.c || 0), 0) / Math.max(1, words.length);
+                    if (words.length && !words.some((w) => w.latin) && (arN < 3 || (avgC < 45 && arN < 8))) words.length = 0;
+                    if (!words.length) continue;
+                    cells.push({ x0: sg[0], x1: sg[1], words, text: words.map((w) => w.t).join(' ') });
+                }
+                if (cells.length) lyricBands.push({ y0, y1, cells });
+                prog('قراءة الكلمات…', 0.4 + 0.55 * (i + 1) / Math.max(1, bands.length));
+            }
+            await wAra.terminate(); await wLat.terminate(); await wEng.terminate();
+        } else {
+            if (wEng) await wEng.terminate();
+            mode = 'mono';
+            warnings.push('الكوردات في الصورة بنفس لون الكلمات، فالقراءة أقل دقة — راجع النتيجة كويس.');
+            const rp = await monoRowPipeline(lay, prog);
+            chordBands = rp.chordBands; lyricBands = rp.lyricBands;
+            if (chordBands.length < 2) { const fb = await fallbackPipeline(lay, prog); chordBands = fb.chordBands; lyricBands = fb.lyricBands; mode = 'mono-page'; }
+        }
+        prog('ترتيب النتيجة…', 0.97);
+        const parsed = assemble(chordBands, lyricBands);
+        const chordpro = toChordPro(parsed);
+        const lowWords = []; parsed.rows.forEach((r) => { if (r.type === 'lyric') r.words.forEach((w) => { if (w.c < 60 && w.t.length > 1 && lowWords.indexOf(w.t) < 0) lowWords.push(w.t); }); });
+        const nCh = parsed.rows.reduce((a, r) => a + (r.type === 'lyric' ? r.chords.length : r.type === 'chords' ? r.chords.length : 0), 0);
+        prog('تم', 1);
+        return { title: parsed.title, key: parsed.key, keyGuessed: parsed.keyGuessed, rows: parsed.rows, chordpro, mode, warnings, lowWords, stats: { rows: parsed.rows.length, chords: nCh, ms: Date.now() - t0 } };
+    }
+
+    window.OCRImport = { run, tokenizeChords, toChordPro, stripDiac };
+})();
+
 
     </script>
 </body>
